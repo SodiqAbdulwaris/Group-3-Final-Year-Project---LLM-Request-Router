@@ -51,3 +51,42 @@ Date: 2026-12-16
 2. Extract the exact filter/sort behavior from `router-strategies.v1.json` and the strategy code.
 3. Write a side-by-side table: Tokedex route path vs Group 3 route path.
 4. Draft a small benchmark plan that does not need provider keys.
+
+## Session 2 — full walkthrough check
+
+Date: 2026-12-16
+
+### What we did
+
+- Read all 14 sections of `docs/System Walkthrough - How the Router Works.md`, including the failure tables, predictor chapter, open decisions and requirement map. `[Group 3 walkthrough]`
+- Checked the first-pass Tokedex study notes against it.
+- Added `05-walkthrough-check.md` with a plain-language requirements summary, a Tokedex-vs-walkthrough comparison, and corrections to the first pass.
+
+### Findings
+
+1. The walkthrough is a design document, not a result. Its example numbers are invented and it states that no benchmark exists yet.
+2. It already contains a full requirement set (FR-01 to FR-20). Our earlier “adapt from Tokedex” list should be read as a comparison, not as the source of truth.
+3. The classifier produces features and capability needs; it does not choose the model.
+4. The selector chooses the cheapest model that passes the quality floor, cost cap and deadline.
+5. The evidence index is over requests, not models. Adding a model adds an outcome column; it does not rebuild the prompt index.
+6. Hard rules, uncertainty and safety are stronger here than in the first-pass notes: no silent downgrade, no unsafe retry, no stream splicing, and uncertain spend stays reserved.
+7. Privacy is already a hard filter in FR-04; the real open decision is how to store and enforce the data-location attribute.
+8. Logging feeds offline calibration only. There is no online learning in version one.
+
+### Decisions made
+
+- Use the walkthrough's `[Draft]`, `[Extension]` and `[Open decision]` tags when writing team-facing notes.
+- Keep Tokedex as a comparison point, not as the design source.
+- Do not turn section 13 recommendations into requirements until the team records them.
+
+### Still unknown / next checks
+
+- The team's `decisions/` notes are not in this docs folder, so some open decisions may already be settled elsewhere.
+- The DOCX proposal and slides were not re-read in this session.
+- No new benchmark numbers were produced.
+
+### Next session tasks
+
+1. Pick the open decisions that affect version one (S3, A2, R1 and P7 first) and draft short decision notes.
+2. Write the Tokedex-vs-Group-3 route path table using the walkthrough's 17-step flow.
+3. Draft the no-key benchmark plan around the walkthrough's NFR targets.

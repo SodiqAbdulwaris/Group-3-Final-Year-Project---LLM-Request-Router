@@ -50,6 +50,7 @@ Do not write “Tokedex does X” unless we have seen it in the code or docs. If
 - `02-software-requirements-to-adapt.md` — Tokedex behaviors written as simple requirements we may adapt.
 - `03-other-routing-information.md` — whether information outside Artificial Analysis is useful.
 - `04-study-log.md` — what we checked and what is still unknown.
+- `05-walkthrough-check.md` — check of our first-pass notes against the full Group 3 walkthrough.
 
 ## Important caution
 

@@ -1,6 +1,6 @@
 # 2. Software requirements we may adapt from Tokedex
 
-These are written in plain language. They are **observed Tokedex behaviors** plus suggestions for Group 3. They are not final requirements for our system yet.
+These are written in plain language. They are **observed Tokedex behaviors** plus suggestions for Group 3. They are not final requirements for our system yet. The full team walkthrough has now been checked in `05-walkthrough-check.md`; where this first-pass list and the walkthrough differ, use the walkthrough and its `[Draft]` / `[Extension]` tags.
 
 Key words:
 
