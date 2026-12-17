@@ -39,6 +39,8 @@
 | Solomon | Lead, routing, prompt evidence | Wahida |
 | Waris | Architecture, adapters, API, security | Maryam |
 | Maryam | API, accounting, evaluation harness | Waris |
-| Wahida | Data, evaluation statistics, docs | Solomon |
+| Wahida | Data analysis, evaluation statistics, docs | Solomon |
 | Kabiru | Frontend, deployment docs | Wahida |
-| Adriel | Unassigned — decide in T0.1 | — |
+| Adriel | Registry and data: versioned tables, config, seed scripts (proposed) | Waris |
+
+Adriel's assignment is proposed in `docs/decisions/phase-0-proposals.md` and is not final until T0.1 agrees.

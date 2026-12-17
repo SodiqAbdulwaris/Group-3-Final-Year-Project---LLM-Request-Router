@@ -34,6 +34,7 @@ Phases are elastic, not calendar promises. During exams we take small work units
 3. Do not change a frozen contract without a new decision note.
 4. Do not compress a phase gate. Compress the phase's scope instead.
 5. Every owner has a backup from Phase 0.
+6. Decide only what blocks the current phase. The remaining `[Open decision]` items keep their scheduled phase; see `docs/decisions/phase-0-proposals.md`.
 
 ## Risks
 

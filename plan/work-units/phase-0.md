@@ -6,8 +6,9 @@ Accepted by team lead + team consensus (D-006). Verification commands may be upd
 
 - **Description:** Decide stack, evaluated pool, local cost basis, privacy attribute, retry rules, insufficient-evidence rule and Adriel's role. Record each as a dated note under `docs/decisions/`.
 - **Acceptance:**
-  - [ ] Every version-one `[Open decision]` from walkthrough section 13 has a choice, reason, date and owner
-  - [ ] Supervisor sign-off items (P8, S1, R4, N1, N3) recorded or escalated
+  - [ ] Blocking decisions from `docs/decisions/phase-0-proposals.md` agreed and written as `D-XXX` notes
+  - [ ] Remaining `[Open decision]` items left open with a scheduled phase
+  - [ ] Supervisor sign-off items (P8, S1, R4, N1, N3) requested in writing and recorded or escalated
   - [ ] `docs/assumptions/` corrected if needed
 - **Verification:** team lead reviews decision notes and ticks the P0 gate
 - **Dependencies:** none
@@ -33,7 +34,9 @@ Accepted by team lead + team consensus (D-006). Verification commands may be upd
   - [ ] NFR-01 to NFR-06 copied into the analysis plan unchanged
   - [ ] Baselines and ablations listed exactly as in walkthrough section 11.3
   - [ ] Split manifest with grouped duplicates recorded
-- **Verification:** Wahida and Solomon sign the analysis plan; test partition remains unread
+- **Verification:** Wahida and Solomon sign `docs/evaluation/analysis-plan.md`; test partition remains unread
 - **Dependencies:** T0.1
 - **Files:** `docs/evaluation/analysis-plan.md`, `data/splits/`
+
+The plan already contains the committed targets, arms and the S1/R4 definitions. Fill only the blank fields; do not invent sample sizes.
 - **Owner:** Wahida + Solomon · **Scope:** M
