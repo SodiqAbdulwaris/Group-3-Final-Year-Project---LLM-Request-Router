@@ -4,6 +4,12 @@ Purpose: learn how Tokedex chooses models so Group 3 can build a simpler router 
 
 This is a **study branch**. It contains notes, not production code. We are looking at Tokedex as a public example, not copying its code.
 
+## Source repository
+
+- Tokedex on GitHub: <https://github.com/ArtificialAnalysis/Tokedex>
+
+Everything we studied came from that public repository or from its local copy in this workspace. It is maintained by Artificial Analysis.
+
 ## Branch
 
 - Branch: `re/tokedex-routing-study`

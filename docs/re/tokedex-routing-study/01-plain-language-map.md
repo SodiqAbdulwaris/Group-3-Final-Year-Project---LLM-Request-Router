@@ -4,6 +4,8 @@
 
 Tokedex is a gateway: one place that client apps and coding agents talk to, instead of talking directly to every AI provider. It can call hosted providers like OpenAI or Anthropic, and it can also call local OpenAI-compatible servers such as Ollama and LM Studio. `[Tokedex README]`, `[Tokedex local-llm package]`
 
+Public source: <https://github.com/ArtificialAnalysis/Tokedex>. Our notes are based on that repository.
+
 It has two main jobs:
 
 1. **Manage access and cost**: sign-in, API keys, budgets, teams, dashboards, usage tracking.
