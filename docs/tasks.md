@@ -1,3 +1,5 @@
+> Historical role list. See [current implementation responsibilities](implementation.md) and [Sprint 1](sprint-1.md).
+
 Group 3 Tasks
 ---
 

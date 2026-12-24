@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Group 3 · Operator preview</title>
+<style>body{font:18px system-ui;margin:10vh auto;padding:1rem;max-width:42rem;color:#153548}p{background:#e1f5ee;padding:1rem;border-radius:.5rem}</style>
+<main><small>GROUP 3 / SYNTHETIC DATA</small><h1>Request overview</h1>
+<p role="status">Loading sample events…</p></main>
+<script>
+const statusLine = document.querySelector("p");
+fetch("events.json").then(r => r.json()).then(rows => {
+  const count = state => rows.filter(row => row.status === state).length;
+  statusLine.textContent = rows.length ?
+    rows.length + " requests · " + count("completed") + " completed · " +
+    count("refused") + " refused · " + count("failed") + " failed" : "No requests yet.";
+}).catch(() => statusLine.textContent = "Could not load events. Start the local dashboard server.");
+</script></html>
