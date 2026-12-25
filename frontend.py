@@ -18,6 +18,7 @@ PROVIDERS = {
     "openai": "OpenAI",
     "deepseek": "DeepSeek",
     "zai": "Z.ai",
+    "alibaba": "Alibaba Cloud",
     "gemini": "Google Gemini",
     "anthropic": "Anthropic",
 }

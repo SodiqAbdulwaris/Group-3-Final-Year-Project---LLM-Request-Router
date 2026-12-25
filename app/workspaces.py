@@ -17,13 +17,14 @@ from app.contracts import Contract
 from app.execution.service import RouteError, Router
 from app.storage.ledger import PostgresLedger
 
-Provider = Literal["openai", "deepseek", "zai", "gemini", "anthropic"]
+Provider = Literal["openai", "deepseek", "zai", "gemini", "anthropic", "alibaba"]
 ENDPOINTS = {
     "openai": "https://api.openai.com/v1",
     "deepseek": "https://api.deepseek.com/v1",
     "zai": "https://api.z.ai/api/paas/v4",
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
     "anthropic": "https://api.anthropic.com/v1",
+    "alibaba": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
 }
 MAX_PROVIDERS = 32
 MAX_KEYS = 32
