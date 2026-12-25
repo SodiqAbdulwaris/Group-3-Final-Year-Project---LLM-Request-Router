@@ -4,9 +4,9 @@
 
 ## Method
 
-- Cases: MMLU, BIG-Bench Hard and GSM8K items from the 348-case development pool of the earlier study. 11 per task (general, math, reasoning) for calibration and 11 different ones per task held out. Items used by the previous calibration run were excluded. Nothing is fitted on either set.
+- Cases: MMLU, BIG-Bench Hard and GSM8K items from the 348-case development pool of the earlier study. 11 per task (general, math, reasoning) for calibration and 11 different ones per task held out. Items used by the earlier local-model calibration run (26 December, floor 0.6) were excluded. The two hosted runs here share some items with each other. Nothing is fitted on either set.
 - The floor was fixed before the held-out calls: 0.8 for the hosted pool, 0.5 for the local pool.
-- Arms: Auto with the floor, Budget, and each model alone. Temperature 0, 64 output tokens.
+- Arms: Auto with the floor, Budget, and each model alone. 64 output tokens. Held-out calls used temperature 0; calibration calls set none, so they ran at the provider default.
 - Script: `scripts/eval_calibration.py`. Raw requests and answers are in `artifacts/` (not committed).
 - Token prices are **assumed** relative rates, not provider tariffs.
 
@@ -35,7 +35,7 @@ Auto sent reasoning to Gemma because Qwen calibrated at 2/11 there. On the held-
 
 - The mechanism works: scores are measured, stored, and drive selection, and a model below the floor is never used.
 - It does **not** show that calibrated Auto beats Budget. In neither pool did it.
-- 11 samples are too few. Qwen scored 2/11 on reasoning in calibration and 11/11 on held-out reasoning cases. Temperature was checked and does not explain the hosted gap (qwen-flash: 15/33 at default, 16/33 at 0, on the calibration cases).
+- 11 samples are too few. Qwen scored 2/11 on reasoning in calibration and 11/11 on held-out reasoning cases. Temperature was checked and does not explain the hosted gap (qwen-flash: 15/33 at default, 16/33 at 0, on the calibration cases; this one-off check was not saved to `artifacts/`).
 - A first hosted run exposed a scoring bug: `(B)` was marked wrong against `B`. It is fixed, and the tables above come from a rerun on a new seed.
 
 ## Next steps for a stronger result
