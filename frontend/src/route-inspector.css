@@ -11,7 +11,9 @@ select { background: #fff; color: #18333c; border: 1px solid #8eaeb8; border-rad
 :focus-visible { outline: 2px solid #08758c; outline-offset: 2px; }
 .table-scroll { overflow-x: auto; }
 table { width: 100%; min-width: 35rem; border-collapse: collapse; background: #fff; color: #18333c; font-variant-numeric: tabular-nums; }
-td, th { text-align: left; padding: .65rem .85rem; border-top: 1px solid #dce7ea; overflow-wrap: anywhere; }
+td, th { text-align: left; padding: .65rem .6rem; border-top: 1px solid #dce7ea; vertical-align: top; }
+td { white-space: nowrap; }
+th[scope="row"] { overflow-wrap: break-word; }
 thead th { font-size: .8rem; color: #48616a; }
 tr[data-selected="true"] { background: #f1faf8; }
 small { display: block; margin-top: .1rem; }

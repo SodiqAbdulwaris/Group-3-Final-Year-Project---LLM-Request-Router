@@ -68,6 +68,7 @@ STYLE = """
 [data-testid="stSidebar"] {border-right: 1px solid #c5d6db;}
 [data-testid="stMetric"] {background: #fff; border: 1px solid #c5d6db; border-radius: .85rem;
   padding: .8rem 1rem;}
+[data-testid="stMetricValue"] {font-size: 1.4rem;}
 [data-testid="stHeadingWithActionElements"] h1 {letter-spacing: -.045em;}
 .console-heading {border-bottom: 1px solid #c5d6db; padding: 0 0 1.05rem; margin-bottom: .4rem;}
 .console-heading h1 {font-size: clamp(2.05rem, 5vw, 3rem); letter-spacing: -.05em;
@@ -254,9 +255,9 @@ def playground() -> None:
         st.session_state.playground_prompt = ""
     prompt = st.text_area("Prompt", key="playground_prompt", height=120, max_chars=24000,
                           placeholder="Ask a question or paste a task to route…")
-    send_col, inspect_col, _ = st.columns([1, 1, 3])
-    send = send_col.button("Send request", type="primary", width="stretch")
-    inspect_route = inspect_col.button("Inspect route", width="stretch")
+    with st.container(horizontal=True):
+        send = st.button("Send request", type="primary")
+        inspect_route = st.button("Inspect route")
     if (send or inspect_route) and not prompt.strip():
         st.error("Enter a prompt.")
     elif send or inspect_route:

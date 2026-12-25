@@ -19,7 +19,7 @@ const dollars = new Intl.NumberFormat("en-US", {
 const money = (micros) => Number.isFinite(micros) ? dollars.format(micros / 1e6) : "—";
 const percent = (probability) => Number.isFinite(probability) ? `${Math.round(probability * 100)}%` : "—";
 const evidence = {
-  learned: "Learned", benchmark: "Benchmark prior", operator_prior: "Operator prior", insufficient: "Insufficient",
+  learned: "Learned", benchmark: "Benchmark prior", operator_prior: "Operator prior", workspace_calibration: "Calibrated", insufficient: "Insufficient",
 };
 
 function RouteInspector({ decision }) {
