@@ -67,7 +67,7 @@ def _write(path: Path, lines) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = None
     try:
-        with tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False) as output:
+        with tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", newline="\n", delete=False) as output:
             temp = Path(output.name)
             output.writelines(lines)
         temp.replace(path)
