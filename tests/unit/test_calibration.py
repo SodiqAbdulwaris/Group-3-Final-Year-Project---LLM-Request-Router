@@ -14,3 +14,13 @@ def test_answer_wrappers_do_not_count_against_a_model(reply):
 ])
 def test_wrong_or_wordy_answers_still_fail(reply, answer):
     assert not matches(reply, answer)
+
+
+@pytest.mark.parametrize(("reply", "answer"), [("*", "**"), ("**", "*"), ("$", "*"), ("args", "*args"), ("a", "a*")])
+def test_symbols_that_are_part_of_the_answer_are_kept(reply, answer):
+    assert not matches(reply, answer)
+
+
+@pytest.mark.parametrize("reply", ["**15.**", "(15).", "`15`."])
+def test_periods_and_wrappers_nest_in_either_order(reply):
+    assert matches(reply, "15")
