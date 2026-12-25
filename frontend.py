@@ -380,7 +380,7 @@ def calibration_panel(token: str, providers: list[dict]) -> None:
         with st.form("provider_calibration"):
             chosen = st.selectbox("Deployment to calibrate", [provider["id"] for provider in providers])
             text = st.text_area("Labelled cases (JSON)", value=json.dumps(starter, indent=2), key="calibration_cases",
-                                max_chars=65_536, help="Supply 4–16 distinct prompts of one task type and one expected answer per prompt.")
+                                max_chars=65_536, help="Supply 4–32 distinct prompts of one task type and one expected answer per prompt.")
             left, right = st.columns(2)
             cap = left.number_input("Calibration budget (USD micros)", min_value=0, value=100_000)
             output = right.number_input("Calibration output tokens", min_value=1, max_value=128, value=32)

@@ -102,8 +102,8 @@ Calibration measures a connected model on your own labelled prompts. Both endpoi
  "max_output_tokens": 32, "max_cost_usd_micros": 100000}
 ```
 
-- Send 4 to 16 distinct prompts of one task type (the example shows one). The provider receives them and may charge for them.
-- A whole run has 45 seconds. A run that exceeds it fails, stores no score, and the calls already made are still charged.
+- Send 4 to 32 distinct prompts of one task type (the example shows one). The provider receives them and may charge for them.
+- A whole run has 100 seconds. A run that exceeds it fails, stores no score, and the calls already made are still charged.
 - The run is refused before any call if the worst-case reservation exceeds `max_cost_usd_micros` or the per-request limit.
 - A case passes when the reply completes and matches the answer. Case, surrounding emphasis or one pair of brackets, and a final period are ignored.
 - The score is stored per connection and task, and is cleared when the connection is replaced.

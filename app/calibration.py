@@ -11,8 +11,8 @@ from app.contracts import ChatRequest, Contract, Message
 from app.execution.service import RouteError
 from app.routing.selector import Policy, analyse, cost
 
-RUN_SECONDS = 45
-LEASE_SECONDS = 75
+RUN_SECONDS = 100
+LEASE_SECONDS = 125
 _WRAPPERS = (("**", "**"), ("*", "*"), ("`", "`"), ("$", "$"), ("(", ")"), ("[", "]"))
 
 
@@ -50,7 +50,7 @@ class CalibrationCase(Contract):
 
 
 class CalibrationBatch(Contract):
-    cases: tuple[CalibrationCase, ...] = Field(min_length=4, max_length=16)
+    cases: tuple[CalibrationCase, ...] = Field(min_length=4, max_length=32)
     max_output_tokens: int = Field(default=32, ge=1, le=128, strict=True)
     max_cost_usd_micros: int = Field(ge=0, le=MAX_BUDGET, strict=True)
 
