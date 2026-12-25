@@ -15,6 +15,18 @@ RUN_SECONDS = 45
 LEASE_SECONDS = 75
 
 
+def _bare(text: str) -> str:
+    """Drop presentation around an answer: emphasis, one pair of brackets, a final period."""
+    text = text.strip().rstrip(".").strip("*`$ ")
+    if len(text) > 2 and text[0] + text[-1] in ("()", "[]"):
+        text = text[1:-1]
+    return text.casefold()
+
+
+def matches(reply: str | None, answer: str) -> bool:
+    return reply is not None and _bare(reply) == _bare(answer)
+
+
 class CalibrationCase(Contract):
     prompt: str = Field(min_length=1, max_length=4096)
     answer: str = Field(min_length=1, max_length=256)
@@ -136,8 +148,7 @@ class WorkspaceCalibration:
                 if actual > reserve:
                     raise RouteError(409, "calibration_reservation_breach")
                 result["samples"] += 1
-                result["correct"] += int(completion.finish_reason == "stop" and completion.text is not None
-                                         and completion.text.strip() == case.answer)
+                result["correct"] += int(completion.finish_reason == "stop" and matches(completion.text, case.answer))
         except RouteError as exc:
             failure = exc.code
         return await self._finish(workspace_id, deployment_id, run_id, version, result, failure)
