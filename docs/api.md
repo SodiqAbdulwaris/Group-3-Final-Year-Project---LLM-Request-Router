@@ -28,12 +28,13 @@ Fields outside this contract return a validation error. Tools, images, audio, sc
 
 | Routing header | Semantics |
 | --- | --- |
+| `X-Router-Mode` | `auto` (default) adjusts an advisory suitability target to prompt difficulty. `budget` orders eligible candidates by estimated cost. The server can set its own default. |
 | `X-Router-Privacy` | `default` or `local-only`. A local-only request can go only to an operator-registered local deployment. The global location allowlist still applies. |
 | `X-Router-Deadline-Ms` | Dispatch and generation time allowance, from 100 ms to the configured maximum. Starts after body validation. A separate five-second body-read limit and storage I/O apply. |
 | `X-Router-Max-Cost-Micros` | Attempt reservation cap across the request, in millionths of one US dollar. Must be at or below the server cap. For example, 20000 represents USD 0.02. |
 | `X-Router-Quality-Floor` | Minimum estimated suitability probability from 0 to 1. Clients can raise the operator floor. |
 
-The preview returns `selected`, `task`, `estimated_input_tokens`, `output_token_limit`, `policy_revision`, and candidate evidence, cost, reservation, estimated latency, and exclusion reasons. The preview captures per-worker health and request policy at evaluation time. Global budget admission happens atomically at dispatch, and both availability and remaining time can change before a subsequent completion.
+The preview returns `selected`, `task`, `estimated_input_tokens`, `output_token_limit`, `policy_revision`, and candidate evidence, cost, reservation, estimated latency, and exclusion reasons. It also returns the selected `mode`, inferred `difficulty`, optional advisory `target_quality`, comparable `benchmark_score_margin`, and loaded benchmark catalog revision. The preview captures per-worker health and request policy at evaluation time. Global budget admission happens atomically at dispatch, and both availability and remaining time can change before a subsequent completion.
 
 ## Errors
 

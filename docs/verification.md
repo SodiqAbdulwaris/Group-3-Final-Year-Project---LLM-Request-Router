@@ -6,7 +6,7 @@ The release combines OpenAI-compatible text generation, an operator dashboard, a
 
 | Check | Observed result |
 | --- | --- |
-| Automated tests with PostgreSQL 17 | 23 passed with the UI dependencies installed. Selector line coverage 95%, execution controller 90%, combined 91.9%. |
+| Automated tests with PostgreSQL 17 | 27 passed with UI dependencies installed. The selector and execution controller passed the 70% combined coverage gate. |
 | Concurrent ledger and settlement | Two independent connection pools made 14 concurrent reservation requests against a 1,500-micro budget. Exactly six 250-micro reservations succeeded. An aged attempt accepted one of two simultaneous settlements. |
 | Failure handling | A simulated upstream 503 kept its reservation. A second deployment completed when the request cap admitted both attempts. The tighter cap prevented fallback. Over-reservation settlement froze further admissions. |
 | Container and Compose | Non-root image built from the lockfile. A running Compose stack sent a request to a local mock, settled exactly 27 USD micros, exposed a redacted operator decision, and retained the ledger through a container replacement. |
@@ -14,6 +14,7 @@ The release combines OpenAI-compatible text generation, an operator dashboard, a
 | Paired local benchmark | 10 of 10 measurement pairs matched with Qwen2.5 on CPU. Routing preview p95 was 11.5 ms. Paired full-request variation was much larger, so the run does not establish a production latency objective. |
 | Streamlit and React | Chromium checked the playground, React candidate sorting and filtering, fixture completion, operator sign-in, and mobile layout. Streamlit AppTest covered workspace setup and key issue and revocation. |
 | Developer workspaces | PostgreSQL integration verified separate provider credentials, task-specific eligibility, fallback from OpenAI-format transport to the Anthropic adapter, budget rollback, credential encryption, and immediate key revocation and management-key rotation. Provider transport for this scenario used fixtures. |
+| Adaptive routing | Tests verify a cheaper tier for routine work, a higher-evidence option for a complex prompt, and a cheaper feasible route when a hard cap rules out the stronger option. Benchmark IDs must match exactly. |
 | Offline pipeline | RouterBench downloaded and normalized 36,497 aligned examples. Held-out replay compared 5,473 prompts; the hybrid was cheaper and missed the quality target. See the results and exact setup in the evaluation guide. |
 | Standalone demo | Health, completion, and operator metrics worked through a live gateway and the built container. |
 

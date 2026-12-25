@@ -6,6 +6,7 @@ import heapq
 import json
 import math
 import re
+from collections import defaultdict
 from pathlib import Path
 
 TASKS = ("code", "math", "writing", "summarization", "general", "reasoning", "extraction")
@@ -40,6 +41,54 @@ def classify(prompt: str) -> str:
     sample = _sample(prompt)
     return next((task for task, rule in _RULES if rule.search(sample)), "general")
 
+
+COMPLEX_SIGNALS = re.compile(
+    r"\b(multi.step|step.by.step|prove|debug|refactor|edge cases|trade.offs|security review|optimi[sz]e)\b",
+    re.IGNORECASE,
+)
+QUICK_ARITHMETIC = re.compile(
+    r"(?:what is |calculate )?-?\d+(?:\.\d+)?\s*[+*/×÷-]\s*-?\d+(?:\.\d+)?[?.]?", re.IGNORECASE,
+)
+
+
+def prompt_demand(prompt: str, task: str, input_tokens: int, message_count: int = 1) -> tuple[str, float]:
+    if (task == "reasoning" or COMPLEX_SIGNALS.search(_sample(prompt))
+            or input_tokens >= 1600 or message_count >= 8):
+        return "complex", 0.80
+    if input_tokens <= 200 and (task not in {"code", "math"} or QUICK_ARITHMETIC.fullmatch(prompt.strip())):
+        return "quick", 0.50
+    return "standard", 0.65
+
+
+def benchmark_margin(target: float) -> float:
+    return {0.50: 0.15, 0.65: 0.08}.get(target, 0.03)
+
+
+def rank_automatic(cheapest: list[str], quality: dict[str, float],
+                   scales: dict[str, str | None], target: float) -> list[str]:
+    groups = defaultdict(list)
+    preferred = set()
+    for model in cheapest:
+        if model not in quality:
+            continue
+        scale = scales[model]
+        groups[scale].append(model)
+        if not (scale or "").startswith("benchmark:") and quality[model] >= target:
+            preferred.add(model)
+
+    for scale, comparable in groups.items():
+        if (scale or "").startswith("benchmark:") and len(comparable) > 1:
+            best = max(quality[model] for model in comparable)
+            preferred.update(model for model in comparable if best - quality[model] <= benchmark_margin(target) + 1e-12)
+
+    if not preferred:
+        comparable = max(groups.values(), key=len, default=[])
+        # An out-of-scale score is not evidence of superiority.
+        if len(comparable) > 1:
+            best = max(quality[model] for model in comparable)
+            preferred.update(model for model in comparable if best - quality[model] <= .03 + 1e-12)
+    return [*(model for model in cheapest if model in preferred),
+            *(model for model in cheapest if model not in preferred)]
 
 def embedding(prompt: str) -> dict[int, float]:
     """Signed, L2-normalized feature hashing over word unigrams and bigrams."""

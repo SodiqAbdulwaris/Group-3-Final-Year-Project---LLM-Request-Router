@@ -176,7 +176,8 @@ class Workspaces:
         except InvalidToken as exc:
             raise RouteError(503, "workspace_credentials_unavailable") from exc
         settings = self.base.settings.model_copy(update={"deployments": deployments, "quality_mode": "priors"})
-        router = Router(settings, PostgresLedger(self.pool, workspace_id), self.base.client, keys)
+        router = Router(settings, PostgresLedger(self.pool, workspace_id), self.base.client, keys,
+                        catalog=self.base.catalog, catalog_revision=self.base.catalog_revision)
         if existing is None or existing[0] < revision:
             self.cache[workspace_id] = (revision, router)
             self.cache.move_to_end(workspace_id)

@@ -19,7 +19,7 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     env = {name: value for name, value in os.environ.items() if not name.startswith("ROUTER_")}
     env.update(ROUTER_API_KEY="demo-client", ROUTER_OPERATOR_KEY="demo-operator",
-               ROUTER_UI_API_URL=f"http://127.0.0.1:{args.api_port}")
+               ROUTER_UI_API_URL=f"http://127.0.0.1:{args.api_port}", ROUTER_DEMO_TIERS="1")
     api = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
          "--port", str(args.api_port), "--no-access-log"], env=env,

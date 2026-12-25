@@ -1,11 +1,13 @@
 """Prompt analysis, feasibility checks and deterministic model selection."""
 from dataclasses import asdict, dataclass
 from decimal import ROUND_CEILING
+from typing import Literal
 
 from app.config import Deployment, Settings
 from app.contracts import ChatRequest
+from app.routing.benchmarks import BenchmarkCatalog
 
-from routing_model import classify
+from routing_model import classify, prompt_demand, rank_automatic
 
 
 @dataclass(frozen=True)
@@ -14,6 +16,7 @@ class Policy:
     deadline_ms: int
     cost_cap: int
     quality_floor: float
+    mode: Literal["auto", "budget"] = "budget"
 
 
 @dataclass(frozen=True)
@@ -25,6 +28,8 @@ class Candidate:
     estimated_cost_usd_micros: int
     reserve_usd_micros: int
     latency_ms: int
+    quality_source: str | None = None
+    quality_scale: str | None = None
 
     def public(self) -> dict:
         return asdict(self)
@@ -48,20 +53,45 @@ def analyse(request: ChatRequest) -> tuple[str, str, int]:
     return prompt, classify(prompt), estimate_input(request)
 
 
+def demand(request: ChatRequest, task: str, input_tokens: int) -> tuple[str, float]:
+    return prompt_demand(request.messages[-1].content, task, input_tokens, len(request.messages))
+
+
+def choose_order(candidates: list[Candidate], policy: Policy, target: float) -> list[Candidate]:
+    cheapest = sorted(
+        (candidate for candidate in candidates if candidate.reject is None),
+        key=lambda c: (c.estimated_cost_usd_micros, c.latency_ms, -(c.quality or 0), c.id),
+    )
+    if policy.mode == "budget":
+        return cheapest
+    by_id = {candidate.id: candidate for candidate in cheapest}
+    scores = {candidate.id: candidate.quality for candidate in cheapest if candidate.quality is not None}
+    scales = {candidate.id: candidate.quality_scale for candidate in cheapest}
+    return [by_id[id] for id in rank_automatic(list(by_id), scores, scales, target)]
+
+
 def rank(
     settings: Settings, request: ChatRequest, policy: Policy, task: str, input_tokens: int,
     predicted: dict[str, float], availability: dict[str, tuple[bool, int]], remaining_ms: int,
     remaining_budget: int, attempted: set[str],
+    benchmarks: BenchmarkCatalog | None = None, target_quality: float = 0.65,
 ) -> tuple[list[Candidate], list[Candidate]]:
     candidates = []
     output = request.output_tokens
     for d in settings.deployments:
         available, latency = availability[d.id]
         score = predicted.get(d.id)
-        evidence = "learned"
+        evidence, source, scale = "learned", None, "learned"
+        benchmark = benchmarks.lookup(d.model, task) if benchmarks else None
         if score is None:
-            score = d.quality.get(task, d.quality.get("general"))
-            evidence = "operator_prior" if score is not None else "insufficient"
+            if task in d.quality:
+                score, evidence, scale = d.quality[task], "operator_prior", "operator"
+            elif benchmark:
+                score, evidence, source, scale = benchmark.score, "benchmark", benchmark.source, benchmark.scale
+            elif "general" in d.quality:
+                score, evidence, scale = d.quality["general"], "operator_prior", "operator"
+            else:
+                evidence, scale = "insufficient", None
         expected = cost(d, min(input_tokens, d.context_tokens), output)
         # Reserve the configured provider context allowance even if token estimation is off.
         reserve = cost(d, d.context_tokens, output)
@@ -85,9 +115,5 @@ def rank(
             reason = "budget"
         elif policy.quality_floor > 0 and (score is None or score < policy.quality_floor):
             reason = "insufficient_evidence" if score is None else "quality"
-        candidates.append(Candidate(d.id, reason, score, evidence, expected, reserve, latency))
-    eligible = sorted(
-        (c for c in candidates if c.reject is None),
-        key=lambda c: (c.estimated_cost_usd_micros, c.latency_ms, -(c.quality or 0), c.id),
-    )
-    return candidates, eligible
+        candidates.append(Candidate(d.id, reason, score, evidence, expected, reserve, latency, source, scale))
+    return candidates, choose_order(candidates, policy, target_quality)

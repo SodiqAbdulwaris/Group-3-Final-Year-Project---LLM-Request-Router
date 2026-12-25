@@ -19,7 +19,7 @@ const dollars = new Intl.NumberFormat("en-US", {
 const money = (micros) => Number.isFinite(micros) ? dollars.format(micros / 1e6) : "—";
 const percent = (probability) => Number.isFinite(probability) ? `${Math.round(probability * 100)}%` : "—";
 const evidence = {
-  learned: "Learned", operator_prior: "Operator prior", insufficient: "Insufficient",
+  learned: "Learned", benchmark: "Benchmark prior", operator_prior: "Operator prior", insufficient: "Insufficient",
 };
 
 function RouteInspector({ decision }) {
@@ -70,7 +70,7 @@ function RouteInspector({ decision }) {
                 <td>{money(candidate.estimated_cost_usd_micros)}</td>
                 <td>{money(candidate.reserve_usd_micros)}</td>
                 <td>{candidate.latency_ms} ms</td>
-                <td>{percent(candidate.quality)}<small>{evidence[candidate.evidence] ?? candidate.evidence}</small></td>
+                <td>{percent(candidate.quality)}<small title={candidate.quality_source ?? undefined}>{evidence[candidate.evidence] ?? candidate.evidence}</small></td>
               </tr>
             ))}</tbody>
           </table>

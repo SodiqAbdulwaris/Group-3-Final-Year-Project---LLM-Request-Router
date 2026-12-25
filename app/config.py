@@ -65,6 +65,7 @@ class Settings(Contract):
     deployments: tuple[Deployment, ...] = Field(max_length=64)
     budget_usd_micros: int = Field(ge=0, le=MAX_BUDGET)
     max_request_cost_usd_micros: int = Field(default=1_000_000, ge=0, le=MAX_BUDGET)
+    default_routing_mode: Literal["auto", "budget"] = "auto"
     quality_mode: Literal["hybrid", "task", "priors"] = "hybrid"
     quality_floor: float = Field(default=0, ge=0, le=1)
     default_deadline_ms: int = Field(default=30_000, ge=100, le=120_000)
@@ -92,11 +93,16 @@ def load_settings() -> Settings:
         if any(d.kind == "demo" for d in settings.deployments):
             raise ValueError("demo deployments are available only in the demo configuration")
         return settings
-    return Settings(
-        budget_usd_micros=0,
-        deployments=(Deployment(
-            id="fake-local", kind="demo", model="fixture", location="on-prem",
-            context_tokens=131072, latency_ms=1, input_micros_per_token=0,
-            output_micros_per_token=0, quality={"general": 0.5},
-        ),),
+    fast = Deployment(
+        id="fake-local", kind="demo", model="fixture", location="on-prem",
+        context_tokens=131072, latency_ms=1, input_micros_per_token=0,
+        output_micros_per_token=0, quality={"general": 0.6},
     )
+    if os.getenv("ROUTER_DEMO_TIERS") == "1":
+        strong = Deployment(
+            id="fake-reasoning", kind="demo", model="fixture-strong", location="on-prem",
+            context_tokens=131072, latency_ms=25, input_micros_per_token="0.05",
+            output_micros_per_token="0.5", quality={"general": 0.9},
+        )
+        return Settings(budget_usd_micros=1_000_000, deployments=(fast, strong))
+    return Settings(budget_usd_micros=0, deployments=(fast,))

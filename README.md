@@ -15,7 +15,7 @@ npm --prefix frontend run build
 uv run --locked --group ui python -m scripts.demo_ui
 ```
 
-Open [the console](http://127.0.0.1:8501). Use `demo-client` in Playground and `demo-operator` in Operator. The demo responds with a deterministic fixture and never reaches a provider. The optional npm build enables the interactive React route inspector. Without it, the console renders the same data in a Streamlit table.
+Open [the console](http://127.0.0.1:8501). Use `demo-client` in Playground and `demo-operator` in Operator. The demo uses two deterministic fixture tiers and never reaches a provider. Inspect a short question and a debugging request to see Auto mode change tiers. The optional npm build enables the interactive React route inspector. Without it, the console renders the same data in a Streamlit table.
 
 ## Connect your backend
 
@@ -23,6 +23,15 @@ On a PostgreSQL-backed deployment, create a workspace from **Operator** and open
 
 - [Console and developer onboarding](docs/ui.md)
 - [Workspace API and credentials](docs/api.md#developer-workspaces)
+
+## Pick a routing mode
+
+| Mode | How it selects |
+| --- | --- |
+| **Auto** (default) | Estimates request difficulty, then chooses the least expensive eligible model that meets the advisory quality target. It uses the best comparable evidence or cost ordering when evidence is limited. |
+| **Budget** | Chooses the least expensive eligible model under the available cap and any explicit quality floor. |
+
+You can use either mode without specifying a budget on every request. The configured per-request, workspace, and shared limits still apply. The playground explains the task, advisory target, chosen model, and candidate evidence.
 
 ## Run with real models
 

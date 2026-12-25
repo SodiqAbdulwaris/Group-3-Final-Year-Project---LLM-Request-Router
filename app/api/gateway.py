@@ -122,16 +122,17 @@ async def read_body(request: Request, schema, limit: int):
 def request_policy(request: Request, settings) -> Policy:
     try:
         privacy = request.headers.get("x-router-privacy", "default")
+        mode = request.headers.get("x-router-mode", settings.default_routing_mode)
         deadline = int(request.headers.get("x-router-deadline-ms", str(settings.default_deadline_ms)))
         cap = int(request.headers.get("x-router-max-cost-micros", str(settings.max_request_cost_usd_micros)))
         floor = float(request.headers.get("x-router-quality-floor", str(settings.quality_floor)))
     except ValueError as exc:
         raise RouteError(422, "invalid_request") from exc
-    if (privacy not in {"default", "local-only"} or not 100 <= deadline <= settings.max_deadline_ms
+    if (mode not in {"auto", "budget"} or privacy not in {"default", "local-only"} or not 100 <= deadline <= settings.max_deadline_ms
             or not 0 <= cap <= min(MAX_BUDGET, settings.max_request_cost_usd_micros)
             or not math.isfinite(floor) or not settings.quality_floor <= floor <= 1):
         raise RouteError(422, "invalid_request")
-    return Policy(privacy == "local-only", deadline, cap, floor)
+    return Policy(privacy == "local-only", deadline, cap, floor, mode)
 
 
 def create_app(lifespan) -> FastAPI:

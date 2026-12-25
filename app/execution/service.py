@@ -13,7 +13,8 @@ from app.adapters.openai import ProviderFailure
 from app.config import Settings
 from app.contracts import ChatRequest, Completion, Usage
 from app.execution.health import Health
-from app.routing.selector import Policy, analyse, cost, rank
+from app.routing.selector import Policy, analyse, cost, demand, rank
+from routing_model import benchmark_margin
 
 log = logging.getLogger(__name__)
 
@@ -26,16 +27,20 @@ class RouteError(Exception):
 
 
 class Router:
-    def __init__(self, settings: Settings, ledger, client: httpx.AsyncClient, keys: dict, predictor=None):
+    def __init__(self, settings: Settings, ledger, client: httpx.AsyncClient, keys: dict, predictor=None,
+                 catalog=None, catalog_revision: str | None = None):
         self.settings = settings
         self.ledger = ledger
         self.client = client
         self.keys = keys
         self.predictor = predictor
+        self.catalog = catalog
+        self.catalog_revision = catalog_revision
         policy_material = settings.model_dump(mode="json")
         if settings.allowed_locations is not None:
             policy_material["allowed_locations"] = sorted(settings.allowed_locations)
         policy_material["predictor_revision"] = getattr(predictor, "revision", None)
+        policy_material["benchmark_revision"] = catalog_revision
         self.policy_revision = hashlib.sha256(json.dumps(policy_material, sort_keys=True).encode()).hexdigest()
         self.registry = {d.id: d for d in settings.deployments}
         self.health = {
@@ -60,15 +65,21 @@ class Router:
 
     async def preview(self, request: ChatRequest, policy: Policy) -> dict:
         task, tokens, predicted = await self.features(request)
+        complexity, target = demand(request, task, tokens)
         candidates, eligible = rank(self.settings, request, policy, task, tokens, predicted,
-                                    self.availability(), policy.deadline_ms, policy.cost_cap, set())
+                                    self.availability(), policy.deadline_ms, policy.cost_cap, set(), self.catalog, target)
         return {
+            "mode": policy.mode, "difficulty": complexity,
+            "target_quality": target if policy.mode == "auto" else None,
+            "benchmark_score_margin": benchmark_margin(target) if policy.mode == "auto" else None,
+            "benchmark_revision": self.catalog_revision,
             "task": task, "estimated_input_tokens": tokens, "output_token_limit": request.output_tokens,
             "selected": eligible[0].id if eligible else None, "policy_revision": self.policy_revision, "candidates": [c.public() for c in candidates],
         }
 
     async def run(self, request: ChatRequest, request_id: UUID, policy: Policy, start: float) -> Completion:
         task, tokens, predicted = await self.features(request)
+        complexity, target = demand(request, task, tokens)
         deadline = start + policy.deadline_ms / 1000
         remaining_budget = policy.cost_cap
         attempted: set[str] = set()
@@ -83,7 +94,7 @@ class Router:
                 if remaining_ms <= 0:
                     raise RouteError(504, "deadline_exceeded")
                 candidates, eligible = rank(self.settings, request, policy, task, tokens, predicted,
-                                            self.availability(), remaining_ms, remaining_budget, attempted)
+                                            self.availability(), remaining_ms, remaining_budget, attempted, self.catalog, target)
                 rounds.append({"remaining_ms": remaining_ms, "remaining_budget": remaining_budget,
                                "candidates": [c.public() for c in candidates]})
                 if not eligible:
@@ -120,7 +131,7 @@ class Router:
                                 timeout = min(timeout, max(candidate.latency_ms / 1000,
                                                            time_left - alternate.latency_ms / 1000))
                         async with asyncio.timeout(timeout):
-                            result = (await fake.complete(request) if deployment.kind == "demo" else
+                            result = (await fake.complete(request, deployment.id) if deployment.kind == "demo" else
                                       await openai.complete(self.client, deployment, self.keys.get(candidate.id),
                                                             request, attempt_id))
                     except TimeoutError:
@@ -176,8 +187,10 @@ class Router:
                     request_id, status, code, task, int((monotonic() - start) * 1000),
                     {"policy_revision": self.policy_revision,
                      "predictor_revision": getattr(self.predictor, "revision", None),
+                     "benchmark_revision": self.catalog_revision, "difficulty": complexity,
+                     "target_quality": target if policy.mode == "auto" else None,
                      "selected": selected, "rounds": rounds, "estimated_input_tokens": tokens, "failures": failures,
-                     "policy": {"local_only": policy.local_only, "deadline_ms": policy.deadline_ms,
+                     "policy": {"mode": policy.mode, "local_only": policy.local_only, "deadline_ms": policy.deadline_ms,
                                 "cost_cap_usd_micros": policy.cost_cap, "quality_floor": policy.quality_floor}},
                 )
             except Exception:

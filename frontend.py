@@ -175,9 +175,17 @@ def show_preview(preview: dict) -> None:
     task = preview.get("task", "unknown")
     tokens = preview.get("estimated_input_tokens", 0)
     output_limit = preview.get("output_token_limit", 0)
-    st.caption(f"Task {task} · Estimated input {tokens:,} tokens · Output limit {output_limit:,} tokens")
+    difficulty = preview.get("difficulty", "").title()
+    target = preview.get("target_quality")
+    policy_info = f" · {difficulty}" if difficulty and target is not None else ""
+    if target is not None:
+        if any(row.get("evidence") == "benchmark" for row in preview.get("candidates", [])):
+            policy_info += f" · Comparable benchmark gap ≤ {preview.get('benchmark_score_margin', 0):.0%}"
+        else:
+            policy_info += f" · Advisory target {target:.0%}"
+    st.caption(f"Task {task}{policy_info} · Estimated input {tokens:,} tokens · Output limit {output_limit:,} tokens")
     fields = (
-        "id", "reject", "estimated_cost_usd_micros", "reserve_usd_micros", "latency_ms", "quality", "evidence",
+        "id", "reject", "estimated_cost_usd_micros", "reserve_usd_micros", "latency_ms", "quality", "evidence", "quality_source",
     )
     candidates = [{key: row.get(key) for key in fields} for row in preview.get("candidates", [])]
     component = route_component()
@@ -202,6 +210,8 @@ def playground() -> None:
         return
 
     with st.expander("Routing controls"):
+        mode = st.radio("Routing mode", ("Auto", "Budget"), horizontal=True)
+        st.caption("Auto estimates the quality a task needs. Budget ranks eligible models by cost.")
         first, second = st.columns(2)
         local_only = first.checkbox("Local deployments only")
         output = second.number_input("Maximum output tokens", min_value=1, max_value=131072, value=512)
@@ -213,7 +223,7 @@ def playground() -> None:
         cap = int(Decimal(str(cap_usd)) * 1_000_000) if cap_usd is not None else None
         floor = second.number_input("Minimum suitability", min_value=0.0, max_value=1.0, step=0.05,
                                     value=None, placeholder="Workspace default")
-    policy = {}
+    policy = {"X-Router-Mode": mode.lower()}
     if local_only:
         policy["X-Router-Privacy"] = "local-only"
     for key, value in (("Deadline-Ms", deadline), ("Max-Cost-Micros", cap), ("Quality-Floor", floor)):

@@ -10,7 +10,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from routing_model import Predictor, classify
+from routing_model import Predictor, classify, prompt_demand, rank_automatic
 from scripts.datasets import Example, Outcome, load_examples, sha256, write_json
 from scripts.train import grouped_split
 
@@ -162,7 +162,7 @@ def replay(dataset: Path, run_dir: Path, bootstrap: int) -> dict:
         key=lambda name: (costs[name], latencies[name] or 0, name),
     )
     reference = "fixed:" + manifest["fixed_reference"]
-    names = ("cheapest", "rule", *variants, "utility", *(f"fixed:{name}" for name in pool))
+    names = ("cheapest", "rule", *variants, "auto-learned", "auto-task", "utility", *(f"fixed:{name}" for name in pool))
     selections: dict[str, list[Selection]] = {name: [] for name in names}
     calibration = {name: Calibration() for name in (*variants, "constant_prior")}
     normalization = max(1, max(costs.values()))
@@ -175,6 +175,11 @@ def replay(dataset: Path, run_dir: Path, bootstrap: int) -> dict:
         for policy, probabilities in {"rule": rules, **predictions}.items():
             chosen[policy] = next((name for name in eligible if probabilities[name] >= quality_floor), None)
         scores = predictions["predictor"]
+        _, target = prompt_demand(row.prompt, task, 24 + len(row.prompt.encode("utf-8")))
+        for arm, probabilities in (("auto-learned", scores), ("auto-task", rules)):
+            qualified = [name for name in eligible if probabilities[name] >= quality_floor]
+            ranked = rank_automatic(qualified, probabilities, dict.fromkeys(qualified, arm), target)
+            chosen[arm] = next(iter(ranked), None)
         chosen["utility"] = max(
             (name for name in eligible if scores[name] >= quality_floor),
             key=lambda name: (scores[name] - 0.25 * costs[name] / normalization, -costs[name], name),
@@ -192,7 +197,7 @@ def replay(dataset: Path, run_dir: Path, bootstrap: int) -> dict:
     arms = {name: _summary(test, values, pass_score, cap, deadline) for name, values in selections.items()}
     fixed_cost = arms[reference]["cost_per_completed_usd_micros"]
     hybrid_cost = arms["predictor"]["cost_per_completed_usd_micros"]
-    for name in ("predictor", "lightweight", "no-task", "no-embeddings"):
+    for name in (*_VARIANTS, "auto-learned", "auto-task"):
         arms[name]["paired_quality_vs_fixed"] = _paired(
             splits["test"], selections[name], selections[reference], bootstrap, manifest["seed"],
         )

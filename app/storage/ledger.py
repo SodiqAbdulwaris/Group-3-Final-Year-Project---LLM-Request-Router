@@ -190,12 +190,13 @@ class PostgresLedger:
 
 class DemoLedger:
     """Single-worker ephemeral metrics for the zero-cost fixture."""
-    def __init__(self):
+    def __init__(self, limit: int = 0):
+        self.limit = limit
         from collections import deque
         self.events = deque(maxlen=128)
 
     async def reserve(self, attempt_id, request_id, deployment, amount):
-        return amount == 0
+        return amount <= self.limit
 
     async def finish(self, attempt_id, state, outcome, actual, usage, elapsed_ms, upstream_request_id=None):
         return None
@@ -228,7 +229,7 @@ class DemoLedger:
             return times[(len(times) * percent + 99) // 100 - 1] if times else None
 
         return {
-            "budget": {"limit_usd_micros": 0, "spent_usd_micros": 0, "reserved_usd_micros": 0, "breaches": 0, "frozen": False},
+            "budget": {"limit_usd_micros": self.limit, "spent_usd_micros": 0, "reserved_usd_micros": 0, "breaches": 0, "frozen": False},
             "requests": {key: statuses.count(key) for key in ("completed", "refused", "failed")},
             "attempts": {"completed": statuses.count("completed"), "failed": statuses.count("failed"), "uncertain": 0},
             "latency": {"p50_ms": percentile(50), "p95_ms": percentile(95)},

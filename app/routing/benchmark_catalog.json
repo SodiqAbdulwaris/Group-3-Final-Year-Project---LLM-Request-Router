@@ -1,0 +1,80 @@
+{
+  "models": {
+    "Qwen/Qwen2.5-1.5B-Instruct": {
+      "tasks": {
+        "general": {
+          "benchmark": "HF Open LLM Leaderboard v2 MMLU-PRO",
+          "metric": "MMLU-PRO Raw",
+          "revision": "9c09a7cae43334062a82cb164f2ef255013dafa2",
+          "score": 0.27992,
+          "source": "https://huggingface.co/datasets/open-llm-leaderboard/contents/tree/9c09a7cae43334062a82cb164f2ef255013dafa2"
+        },
+        "math": {
+          "benchmark": "HF Open LLM Leaderboard v2 MATH Lvl 5",
+          "metric": "MATH Lvl 5 Raw",
+          "revision": "9c09a7cae43334062a82cb164f2ef255013dafa2",
+          "score": 0.220544,
+          "source": "https://huggingface.co/datasets/open-llm-leaderboard/contents/tree/9c09a7cae43334062a82cb164f2ef255013dafa2"
+        },
+        "reasoning": {
+          "benchmark": "HF Open LLM Leaderboard v2 BBH",
+          "metric": "BBH Raw",
+          "revision": "9c09a7cae43334062a82cb164f2ef255013dafa2",
+          "score": 0.428898,
+          "source": "https://huggingface.co/datasets/open-llm-leaderboard/contents/tree/9c09a7cae43334062a82cb164f2ef255013dafa2"
+        }
+      }
+    },
+    "Qwen/Qwen2.5-3B-Instruct": {
+      "tasks": {
+        "general": {
+          "benchmark": "HF Open LLM Leaderboard v2 MMLU-PRO",
+          "metric": "MMLU-PRO Raw",
+          "revision": "9c09a7cae43334062a82cb164f2ef255013dafa2",
+          "score": 0.325465,
+          "source": "https://huggingface.co/datasets/open-llm-leaderboard/contents/tree/9c09a7cae43334062a82cb164f2ef255013dafa2"
+        },
+        "math": {
+          "benchmark": "HF Open LLM Leaderboard v2 MATH Lvl 5",
+          "metric": "MATH Lvl 5 Raw",
+          "revision": "9c09a7cae43334062a82cb164f2ef255013dafa2",
+          "score": 0.367825,
+          "source": "https://huggingface.co/datasets/open-llm-leaderboard/contents/tree/9c09a7cae43334062a82cb164f2ef255013dafa2"
+        },
+        "reasoning": {
+          "benchmark": "HF Open LLM Leaderboard v2 BBH",
+          "metric": "BBH Raw",
+          "revision": "9c09a7cae43334062a82cb164f2ef255013dafa2",
+          "score": 0.469277,
+          "source": "https://huggingface.co/datasets/open-llm-leaderboard/contents/tree/9c09a7cae43334062a82cb164f2ef255013dafa2"
+        }
+      }
+    },
+    "Qwen/Qwen2.5-7B-Instruct": {
+      "tasks": {
+        "general": {
+          "benchmark": "HF Open LLM Leaderboard v2 MMLU-PRO",
+          "metric": "MMLU-PRO Raw",
+          "revision": "9c09a7cae43334062a82cb164f2ef255013dafa2",
+          "score": 0.42869,
+          "source": "https://huggingface.co/datasets/open-llm-leaderboard/contents/tree/9c09a7cae43334062a82cb164f2ef255013dafa2"
+        },
+        "math": {
+          "benchmark": "HF Open LLM Leaderboard v2 MATH Lvl 5",
+          "metric": "MATH Lvl 5 Raw",
+          "revision": "9c09a7cae43334062a82cb164f2ef255013dafa2",
+          "score": 0.5,
+          "source": "https://huggingface.co/datasets/open-llm-leaderboard/contents/tree/9c09a7cae43334062a82cb164f2ef255013dafa2"
+        },
+        "reasoning": {
+          "benchmark": "HF Open LLM Leaderboard v2 BBH",
+          "metric": "BBH Raw",
+          "revision": "9c09a7cae43334062a82cb164f2ef255013dafa2",
+          "score": 0.539423,
+          "source": "https://huggingface.co/datasets/open-llm-leaderboard/contents/tree/9c09a7cae43334062a82cb164f2ef255013dafa2"
+        }
+      }
+    }
+  },
+  "version": 1
+}
