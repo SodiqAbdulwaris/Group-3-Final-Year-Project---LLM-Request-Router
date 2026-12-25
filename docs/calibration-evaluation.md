@@ -35,7 +35,7 @@ Auto sent reasoning to Gemma because Qwen calibrated at 2/11 there. On the held-
 
 - The mechanism works: scores are measured, stored, and drive selection, and a model below the floor is never used.
 - It does **not** show that calibrated Auto beats Budget. In neither pool did it.
-- 11 samples are too few. The same model scored 6/11 to 10/11 apart from its held-out result in places. Temperature was checked and does not explain the hosted gap (qwen-flash: 15/33 at default, 16/33 at 0, on the calibration cases).
+- 11 samples are too few. Qwen scored 2/11 on reasoning in calibration and 11/11 on held-out reasoning cases. Temperature was checked and does not explain the hosted gap (qwen-flash: 15/33 at default, 16/33 at 0, on the calibration cases).
 - A first hosted run exposed a scoring bug: `(B)` was marked wrong against `B`. It is fixed, and the tables above come from a rerun on a new seed.
 
 ## Next steps for a stronger result
