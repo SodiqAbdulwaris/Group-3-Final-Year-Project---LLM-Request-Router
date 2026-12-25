@@ -1,6 +1,6 @@
 # Group 3 LLM Request Router
 
-An OpenAI-compatible gateway with a Streamlit console that chooses between connected language models. It filters deployments by capability, context, privacy, health, cost, deadline, and quality floor. It then sends the request to the lowest estimated-cost eligible deployment. PostgreSQL coordinates spend across replicas, including fallbacks.
+An OpenAI-compatible gateway with a Streamlit console that chooses between connected language models. It filters deployments by capability, context, privacy, health, cost, deadline, and quality floor. Auto uses suitability evidence and prompt difficulty to rank eligible deployments. Budget ranks them by estimated cost. PostgreSQL coordinates spend across replicas, including fallbacks.
 
 The router works with operator-supplied model priors. A lightweight classifier and a bounded similarity index can add per-prompt suitability estimates after you train and evaluate them on aligned model outcomes.
 
@@ -39,6 +39,7 @@ Use the deployment guide for Docker Compose, PostgreSQL, Ollama, GPU setup, secr
 
 - [Deployment and setup guide](docs/deployment.md)
 - [Local Ollama registry](examples/router.json)
+- [Windows llama.cpp setup and local model capacity](docs/local-model-capacity.md)
 - [Hosted OpenAI registry](examples/hosted.json)
 - [API reference](docs/api.md)
 - [Architecture and design decisions](docs/architecture.md)
@@ -73,3 +74,5 @@ TEST_POSTGRES_URL=postgresql://router:password@localhost:5432/router \
 ```
 
 Use a disposable database for integration tests. Each database test creates an isolated schema and drops it afterward. GitHub Actions runs the suite with PostgreSQL and boots the container image. Check the verification guide for evidence and the remaining provider-specific release checks.
+
+The [stress-test guide](docs/stress-test-latency.md) shows how to run the concurrent load test against disposable local gateways and interpret its latency and overload results.
