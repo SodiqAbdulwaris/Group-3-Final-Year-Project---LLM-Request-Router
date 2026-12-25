@@ -92,6 +92,8 @@ Store the encryption key separately from the database backup. Existing provider 
 
 The console is served by the gateway at `/console/`, so it needs no separate service or hostname. Terminate TLS in front of the gateway. Block `/console` at ingress if it should not be public, and restrict operator endpoints as appropriate. Follow the [console guide](ui.md) to provision workspaces and issue keys.
 
+When upgrading from a release that ran the separate `ui` service, add `--remove-orphans` to `docker compose up` so the old console container stops.
+
 When upgrading to a version with calibration, replace all API workers together. An older worker that updates a provider does not clear that connection's stored score.
 
 ## Production network and capacity
