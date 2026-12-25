@@ -6,13 +6,14 @@ The release combines OpenAI-compatible text generation, an operator dashboard, a
 
 | Check | Observed result |
 | --- | --- |
-| Automated tests with PostgreSQL 17 | 20 passed. Selector line coverage 95%, execution controller 88%, combined 90.4%. |
+| Automated tests with PostgreSQL 17 | 23 passed with the UI dependencies installed. Selector line coverage 95%, execution controller 90%, combined 91.9%. |
 | Concurrent ledger and settlement | Two independent connection pools made 14 concurrent reservation requests against a 1,500-micro budget. Exactly six 250-micro reservations succeeded. An aged attempt accepted one of two simultaneous settlements. |
 | Failure handling | A simulated upstream 503 kept its reservation. A second deployment completed when the request cap admitted both attempts. The tighter cap prevented fallback. Over-reservation settlement froze further admissions. |
 | Container and Compose | Non-root image built from the lockfile. A running Compose stack sent a request to a local mock, settled exactly 27 USD micros, exposed a redacted operator decision, and retained the ledger through a container replacement. |
 | Local language model | `llama.cpp b13710` served Qwen2.5-0.5B-Instruct Q4_K_M from a verified GGUF file. A local-only request answered “The capital of Nigeria is Abuja.” PostgreSQL recorded 39 prompt tokens, 9 generated tokens and 7 USD micros at the trial tariff, with no outstanding reservation. |
 | Paired local benchmark | 10 of 10 measurement pairs matched with Qwen2.5 on CPU. Routing preview p95 was 11.5 ms. Paired full-request variation was much larger, so the run does not establish a production latency objective. |
-| Operator dashboard | Chromium checks at 380 px and 1200 px verified authentication, layout, refresh, stale-data handling and disconnect. The live dashboard displayed spend from the Compose smoke ledger. |
+| Streamlit and React | Chromium checked the playground, React candidate sorting and filtering, fixture completion, operator sign-in, and mobile layout. Streamlit AppTest covered workspace setup and key issue and revocation. |
+| Developer workspaces | PostgreSQL integration verified separate provider credentials, task-specific eligibility, fallback from OpenAI-format transport to the Anthropic adapter, budget rollback, credential encryption, and immediate key revocation and management-key rotation. Provider transport for this scenario used fixtures. |
 | Offline pipeline | RouterBench downloaded and normalized 36,497 aligned examples. Held-out replay compared 5,473 prompts; the hybrid was cheaper and missed the quality target. See the results and exact setup in the evaluation guide. |
 | Standalone demo | Health, completion, and operator metrics worked through a live gateway and the built container. |
 
@@ -34,4 +35,4 @@ The release combines OpenAI-compatible text generation, an operator dashboard, a
 
 Run the deployment checks with real credentials, pinned provider IDs, serving limits, known tariffs, TLS, and provider-side caps. Use your expected traffic mix and sample size to establish a capacity target and health/deadline rules. Run a staged failure pilot and verify external provider invoices against the ledger. The paid hosted API and 3070 performance were unmeasured in this implementation. Confirm the selected learned or task policy on data from the actual model pool. Review the data terms before redistributing benchmark inputs or artifacts. The checked-in examples use illustrative priors and rates.
 
-This implementation uses a text-only non-streaming contract, a shared deployment-wide spend cap, and per-worker health. Deployment readiness checks PostgreSQL. Verify serving health with a periodic real completion in your staging or production monitoring.
+This implementation uses a text-only non-streaming contract, shared and workspace-specific spend caps, and per-worker health. Deployment readiness checks PostgreSQL. Verify serving health with a periodic real completion in your staging or production monitoring.

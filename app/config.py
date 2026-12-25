@@ -18,6 +18,7 @@ MAX_BUDGET = 1_000_000_000_000_000
 class Deployment(Contract):
     id: Identifier
     kind: Literal["local", "hosted", "demo"]
+    protocol: Literal["openai", "anthropic"] = "openai"
     base_url: str | None = None
     api_key_env: str | None = None
     model: str = Field(min_length=1, max_length=200)
@@ -51,6 +52,8 @@ class Deployment(Contract):
                     or url.password is not None or url.query or url.fragment
                     or any(c.isspace() for c in self.base_url)):
                 raise ValueError("invalid provider base_url")
+        if self.protocol == "anthropic" and self.json_mode:
+            raise ValueError("the Anthropic adapter does not support JSON mode")
         if self.kind == "hosted" and not self.api_key_env:
             raise ValueError("hosted deployments require api_key_env")
         if self.api_key_env and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", self.api_key_env):
@@ -59,7 +62,7 @@ class Deployment(Contract):
 
 
 class Settings(Contract):
-    deployments: tuple[Deployment, ...] = Field(min_length=1, max_length=64)
+    deployments: tuple[Deployment, ...] = Field(max_length=64)
     budget_usd_micros: int = Field(ge=0, le=MAX_BUDGET)
     max_request_cost_usd_micros: int = Field(default=1_000_000, ge=0, le=MAX_BUDGET)
     quality_mode: Literal["hybrid", "task", "priors"] = "hybrid"

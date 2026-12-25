@@ -64,8 +64,7 @@ async def test_auth_precedes_body_and_operator_separation(client):
     assert (await client.post(URL, content=b"malformed")).status_code == 401
     assert (await client.post(URL, json=BODY, headers=OPS)).status_code == 401
     assert (await client.get("/ops/summary", headers=AUTH)).status_code == 401
-    assert (await client.get("/ops")).headers["content-security-policy"].startswith("default-src 'none'")
-    assert (await client.get("/ops/static/operator.js")).status_code == 200
+    assert (await client.get("/ops/summary", headers=OPS)).headers["cache-control"] == "no-store"
 
 
 @pytest.mark.parametrize("change", [

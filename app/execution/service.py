@@ -42,7 +42,6 @@ class Router:
             d.id: Health(settings.breaker_failures, settings.breaker_cooldown_seconds, d.concurrency)
             for d in settings.deployments
         }
-        self.inflight = 0
 
     def availability(self):
         return {

@@ -1,0 +1,5 @@
+{
+  "budget_usd_micros": 20000000,
+  "max_request_cost_usd_micros": 250000,
+  "deployments": []
+}

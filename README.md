@@ -1,26 +1,28 @@
 # Group 3 LLM Request Router
 
-An OpenAI-compatible gateway that chooses between hosted and self-hosted language models. It filters deployments by capability, context, privacy, health, cost, deadline, and quality floor. It then sends the request to the lowest estimated-cost eligible deployment. PostgreSQL coordinates spend across replicas, including fallbacks.
+An OpenAI-compatible gateway with a Streamlit console that chooses between connected language models. It filters deployments by capability, context, privacy, health, cost, deadline, and quality floor. It then sends the request to the lowest estimated-cost eligible deployment. PostgreSQL coordinates spend across replicas, including fallbacks.
 
 The router works with operator-supplied model priors. A lightweight classifier and a bounded similarity index can add per-prompt suitability estimates after you train and evaluate them on aligned model outcomes.
 
-## Run a demo
+## Run the console demo
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run these commands from the repository root. The demo uses a deterministic fixture.
-
-```sh
-uv sync --locked
-ROUTER_API_KEY=demo-client ROUTER_OPERATOR_KEY=demo-operator \
-  uv run --locked uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
-```
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run from the repository root.
 
 ```sh
-curl -fsS http://127.0.0.1:8000/v1/chat/completions \
-  -H 'Authorization: Bearer demo-client' -H 'Content-Type: application/json' \
-  -d '{"model":"auto","messages":[{"role":"user","content":"Explain model routing in one sentence."}]}'
+uv sync --locked --group ui
+npm --prefix frontend ci
+npm --prefix frontend run build
+uv run --locked --group ui python -m scripts.demo_ui
 ```
 
-Open [the local operator dashboard](http://127.0.0.1:8000/ops) and enter `demo-operator`. On PowerShell, set credentials with `$env:ROUTER_API_KEY = "demo-client"` and `$env:ROUTER_OPERATOR_KEY = "demo-operator"`, then run the Uvicorn command.
+Open [the console](http://127.0.0.1:8501). Use `demo-client` in Playground and `demo-operator` in Operator. The demo responds with a deterministic fixture and never reaches a provider. The optional npm build enables the interactive React route inspector. Without it, the console renders the same data in a Streamlit table.
+
+## Connect your backend
+
+On a PostgreSQL-backed deployment, create a workspace from **Operator** and open **Connections** with its management key. Register API keys and model IDs for OpenAI, Anthropic, Google Gemini, DeepSeek, or Z.ai, then issue a **Gateway key**. Save that generated key in your backend's secret store and point the backend at the router's `/v1` endpoint with model `auto`. Requests use only the connected deployments in that workspace. Each request supplies its own conversation.
+
+- [Console and developer onboarding](docs/ui.md)
+- [Workspace API and credentials](docs/api.md#developer-workspaces)
 
 ## Run with real models
 
@@ -56,9 +58,9 @@ The supported contract covers non-streaming text chat and optional JSON-object o
 ## Run tests
 
 ```sh
-uv run --locked pytest -q
+uv run --locked --group ui pytest -q
 TEST_POSTGRES_URL=postgresql://router:password@localhost:5432/router \
-  uv run --locked pytest --cov=app.routing.selector --cov=app.execution.service
+  uv run --locked --group ui pytest --cov=app.routing.selector --cov=app.execution.service
 ```
 
 Use a disposable database for integration tests. Each database test creates an isolated schema and drops it afterward. GitHub Actions runs the suite with PostgreSQL and boots the container image. Check the verification guide for evidence and the remaining provider-specific release checks.

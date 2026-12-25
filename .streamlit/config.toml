@@ -1,0 +1,21 @@
+[browser]
+gatherUsageStats = false
+
+[server]
+headless = true
+maxUploadSize = 1
+maxMessageSize = 4
+
+[client]
+showErrorDetails = "none"
+toolbarMode = "minimal"
+
+[theme]
+base = "light"
+primaryColor = "#126475"
+backgroundColor = "#F6F9FA"
+secondaryBackgroundColor = "#E8F0F2"
+textColor = "#142530"
+borderColor = "#BCCED4"
+showWidgetBorder = true
+font = "sans serif"

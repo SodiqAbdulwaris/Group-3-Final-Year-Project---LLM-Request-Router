@@ -11,9 +11,14 @@ from app.contracts import Usage
 RECENT_LIMIT = 10_000
 
 
+class ReservationDenied(Exception):
+    """Abort a transaction when a workspace limit rejects its reservation."""
+
+
 class PostgresLedger:
-    def __init__(self, pool: asyncpg.Pool):
+    def __init__(self, pool: asyncpg.Pool, workspace_id: UUID | None = None):
         self.pool = pool
+        self.workspace_id = workspace_id
 
     @classmethod
     async def open(cls, dsn: str, limit: int):
@@ -38,64 +43,81 @@ class PostgresLedger:
         await self.pool.close()
 
     async def reserve(self, attempt_id: UUID, request_id: UUID, deployment: Deployment, amount: int) -> bool:
-        async with self.pool.acquire() as db, db.transaction():
-            granted = await db.fetchval(
-                """UPDATE router_budget SET reserved_micros = reserved_micros + $1
-                WHERE singleton AND NOT frozen AND spent_micros + reserved_micros + $1 <= limit_micros
-                RETURNING true""", amount,
-            )
-            if not granted:
-                return False
-            await db.execute(
-                """INSERT INTO router_attempt
-                (id, request_id, deployment, provider_model, input_rate, output_rate, reserved_micros, state)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,'pending')""",
-                attempt_id, request_id, deployment.id, deployment.model,
-                deployment.input_micros_per_token, deployment.output_micros_per_token, amount,
-            )
+        try:
+            async with self.pool.acquire() as db, db.transaction():
+                granted = await db.fetchval(
+                    """UPDATE router_budget SET reserved_micros = reserved_micros + $1
+                    WHERE singleton AND NOT frozen AND spent_micros + reserved_micros + $1 <= limit_micros
+                    RETURNING true""", amount,
+                )
+                if not granted:
+                    return False
+                if self.workspace_id and not await db.fetchval(
+                    """UPDATE router_workspace SET reserved_micros = reserved_micros + $2
+                    WHERE id=$1 AND NOT frozen AND spent_micros + reserved_micros + $2 <= limit_micros
+                    RETURNING true""", self.workspace_id, amount,
+                ):
+                    raise ReservationDenied
+                await db.execute(
+                    """INSERT INTO router_attempt
+                    (id, request_id, deployment, provider_model, input_rate, output_rate,
+                     reserved_micros, state, workspace_id)
+                    VALUES ($1,$2,$3,$4,$5,$6,$7,'pending',$8)""",
+                    attempt_id, request_id, deployment.id, deployment.model, deployment.input_micros_per_token,
+                    deployment.output_micros_per_token, amount, self.workspace_id,
+                )
+        except ReservationDenied:
+            return False
         return True
 
     async def finish(self, attempt_id: UUID, state: str, outcome: str, actual: int | None,
                      usage: Usage | None, elapsed_ms: int, upstream_request_id: str | None = None):
         async with self.pool.acquire() as db, db.transaction():
-            reserved = await db.fetchval(
+            attempt = await db.fetchrow(
                 """UPDATE router_attempt
                 SET state=$2, outcome=$3, actual_micros=$4, prompt_tokens=$5, completion_tokens=$6,
                     elapsed_ms=$7, upstream_request_id=$8, settled_at=CASE WHEN $4::bigint IS NULL THEN NULL ELSE now() END
-                WHERE id=$1 AND state='pending' RETURNING reserved_micros""",
+                WHERE id=$1 AND state='pending' RETURNING reserved_micros, workspace_id""",
                 attempt_id, state, outcome, actual, usage.prompt_tokens if usage else None,
                 usage.completion_tokens if usage else None, elapsed_ms, upstream_request_id,
             )
-            if reserved is not None and actual is not None:
-                await self._settle(db, reserved, actual)
+            if attempt is not None and actual is not None:
+                await self._settle(db, attempt["reserved_micros"], actual, attempt["workspace_id"])
 
     @staticmethod
-    async def _settle(db, reserved: int, actual: int):
+    async def _settle(db, reserved: int, actual: int, workspace_id: UUID | None):
         await db.execute(
             """UPDATE router_budget
             SET reserved_micros=reserved_micros-$1, spent_micros=spent_micros+$2,
                 breaches=breaches+CASE WHEN $2::bigint > $1::bigint THEN 1 ELSE 0 END,
-                frozen=frozen OR $2::bigint > $1::bigint
-            WHERE singleton""", reserved, actual,
+                frozen=frozen OR ($3::boolean AND $2::bigint > $1::bigint)
+            WHERE singleton""", reserved, actual, workspace_id is None,
         )
+        if workspace_id:
+            await db.execute(
+                """UPDATE router_workspace
+                SET reserved_micros=reserved_micros-$2, spent_micros=spent_micros+$3,
+                    frozen=frozen OR $3::bigint > $2::bigint
+                WHERE id=$1""", workspace_id, reserved, actual,
+            )
 
     async def reconcile(self, attempt_id: UUID, actual: int) -> bool:
         async with self.pool.acquire() as db, db.transaction():
-            reserved = await db.fetchval(
+            attempt = await db.fetchrow(
                 """UPDATE router_attempt SET settled_at=now(), actual_micros=$2
                 WHERE id=$1 AND settled_at IS NULL AND state IN ('pending','uncertain')
                 AND created_at < now() - interval '5 minutes'
-                RETURNING reserved_micros""", attempt_id, actual,
+                RETURNING reserved_micros, workspace_id""", attempt_id, actual,
             )
-            if reserved is None:
+            if attempt is None:
                 return False
-            await self._settle(db, reserved, actual)
+            await self._settle(db, attempt["reserved_micros"], actual, attempt["workspace_id"])
         return True
 
     async def unresolved(self) -> list[dict]:
         rows = await self.pool.fetch(
             """SELECT id::text AS attempt_id, request_id::text, deployment, reserved_micros, state,
-               outcome, upstream_request_id, created_at::text FROM router_attempt
+               outcome, upstream_request_id, workspace_id::text, created_at::text FROM router_attempt
             WHERE settled_at IS NULL AND state IN ('pending','uncertain')
             AND created_at < now() - interval '5 minutes' ORDER BY created_at LIMIT 100""",
         )
@@ -104,14 +126,15 @@ class PostgresLedger:
     async def record(self, request_id: UUID, status: str, code: str, task: str, elapsed_ms: int,
                      decision: dict):
         await self.pool.execute(
-            """INSERT INTO router_request (id,status,code,task,elapsed_ms,decision)
-               VALUES ($1,$2,$3,$4,$5,$6::jsonb)""",
+            """INSERT INTO router_request (id,status,code,task,elapsed_ms,decision,workspace_id)
+               VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7)""",
             request_id, status, code, task, elapsed_ms, json.dumps(decision, separators=(",", ":")),
+            self.workspace_id,
         )
 
     async def decision(self, request_id: UUID) -> dict | None:
         row = await self.pool.fetchrow(
-            "SELECT status, code, task, elapsed_ms, decision FROM router_request WHERE id=$1", request_id,
+            "SELECT status, code, task, elapsed_ms, decision, workspace_id::text FROM router_request WHERE id=$1", request_id,
         )
         if row is None:
             return None

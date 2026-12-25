@@ -56,10 +56,33 @@ Use `Authorization: Bearer <ROUTER_OPERATOR_KEY>`.
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /ops` | Dashboard shell, with credentials entered in the tab |
+| `GET /ops/workspaces` | List workspace IDs and their budgets |
+| `POST /ops/workspaces` | Create a workspace and issue its management key |
+| `POST /ops/workspaces/{id}/rotate-management-key` | Replace the management key and return the new key once |
 | `GET /ops/summary` | Recent request and attempt aggregates, ledger totals, and per-worker health |
 | `GET /ops/decisions/{request_id}` | Redacted request decision and associated attempt records |
 | `GET /ops/unresolved` | Old unresolved attempts eligible for manual reconciliation |
 | `POST /ops/unresolved/{attempt_id}/reconcile` | Close a reservation using documented provider usage or billing evidence |
 
 Reconciliation accepts `{"actual_usd_micros": 123}`. It is single-settlement and available after five minutes to keep live work isolated from operator corrections. Use zero only when verified no charge or cost applies. A charge above the reservation is recorded as a breach and freezes new reservations pending operator review.
+
+
+## Developer workspaces
+
+Workspace administration requires a configured PostgreSQL ledger and `ROUTER_CREDENTIAL_KEY` on the gateway. An operator creates a workspace with `POST /ops/workspaces` and JSON `{"name":"App team","budget_usd_micros":5000000}`. The response returns the workspace ID and a management key. Copy the key into a secret manager. Rotating the management key invalidates the previous key and preserves issued gateway keys.
+
+Use `Authorization: Bearer <management_key>` for these endpoints.
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /manage/workspace` | Read this workspace's budget, provider configurations, and gateway-key prefixes |
+| `PUT /manage/providers/{id}` | Register or replace one connected deployment |
+| `DELETE /manage/providers/{id}` | Remove a deployment from subsequent routing requests |
+| `POST /manage/keys` | Create a gateway key with `{"label":"backend-production"}` and copy its value once |
+| `DELETE /manage/keys/{id}` | Revoke a gateway key for subsequent requests |
+
+Provider registration requires `provider`, `model`, `api_key`, `context_tokens`, both token rates in USD micros per token, and `latency_ms`. Optional fields are `max_output_tokens`, `quality` (a prior between 0 and 1), `task_quality` (optional overrides for code, math, reasoning, summarization, extraction, and writing), and `json_mode`. Provider names are `openai`, `anthropic`, `gemini`, `deepseek`, and `zai`. Each name selects an operator-controlled hosted endpoint. Anthropic is adapted through its native Messages API for text chat, including system messages and usage, and its JSON capability remains disabled. Deployments with custom endpoints, including local engines, are configured by the operator in the server registry.
+
+Use the generated **gateway key** in an OpenAI client pointed at the router's `/v1` base URL. The router authenticates the key on each request, loads the associated workspace registry, and forwards only to that workspace's eligible providers. The regular chat and route-preview contracts apply. Provider credentials and the management key stay in the gateway administration path. Chats are stateless at the API boundary. Clients supply any prior messages they want included.
+
+Both the workspace cap and the installation-wide cap apply to dispatch. Request admissions reserve spend against both ledgers, including fallbacks. An observed cost above the reservation freezes the affected workspace and records the breach in the shared ledger. The shared cap continues to apply to all workspaces. Model and credential changes take effect on subsequent requests. Requests already admitted can finish.

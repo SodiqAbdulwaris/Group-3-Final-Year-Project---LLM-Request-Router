@@ -29,8 +29,8 @@ jobs:
         with:
           python-version: "3.12"
           version: "0.13.9"
-      - run: uv sync --locked
-      - run: uv run --locked pytest -q --cov=app.routing.selector --cov=app.execution.service --cov-fail-under=70
+      - run: uv sync --locked --group ui
+      - run: uv run --locked --group ui pytest -q --cov=app.routing.selector --cov=app.execution.service --cov-fail-under=70
       - name: Build and boot the production image in demo mode
         run: |
           docker build -t group3-router:ci .
@@ -40,6 +40,13 @@ jobs:
           curl --fail --silent --show-error http://127.0.0.1:18000/v1/chat/completions \
             -H 'Authorization: Bearer ci-demo-client' -H 'Content-Type: application/json' \
             -d '{"model":"auto","messages":[{"role":"user","content":"Hello"}]}'
+      - name: Build and boot Streamlit with the React assets
+        run: |
+          docker build --target ui -t group3-router-ui:ci .
+          docker run -d --rm --name group3-router-ui-ci -p 127.0.0.1:18501:8501 --read-only --tmpfs /tmp group3-router-ui:ci
+          curl --fail --silent --show-error --retry 15 --retry-all-errors --retry-delay 1 http://127.0.0.1:18501/_stcore/health
       - name: Show container logs on failure
         if: failure()
-        run: docker logs group3-router-ci || true
+        run: |
+          docker logs group3-router-ci || true
+          docker logs group3-router-ui-ci || true

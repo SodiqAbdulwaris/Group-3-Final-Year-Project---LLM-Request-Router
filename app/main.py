@@ -1,19 +1,27 @@
 """ASGI entry point and per-worker resources."""
 import os
 from contextlib import asynccontextmanager
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 
 import httpx
+from cryptography.fernet import Fernet
 
 from app.api.gateway import create_app
 from app.config import load_settings
 from app.execution.service import Router
 from app.storage.ledger import DemoLedger, PostgresLedger
+from app.workspaces import Workspaces
+
+
+class NoProviderCookies(DefaultCookiePolicy):
+    def set_ok(self, cookie, request):
+        return False
 
 
 @asynccontextmanager
 async def lifespan(app):
     settings = load_settings()
-    demo = settings.deployments[0].kind == "demo"
+    demo = not os.getenv("ROUTER_CONFIG")
     api_key = os.getenv("ROUTER_API_KEY", "")
     operator_key = os.getenv("ROUTER_OPERATOR_KEY", "")
     min_key = 1 if demo else 32
@@ -43,14 +51,20 @@ async def lifespan(app):
     dsn = os.getenv("ROUTER_DATABASE_URL")
     if not demo and not dsn:
         raise ValueError("ROUTER_DATABASE_URL is required for configured deployments")
+    encryption_key = os.getenv("ROUTER_CREDENTIAL_KEY")
+    if encryption_key and not dsn:
+        raise ValueError("ROUTER_CREDENTIAL_KEY requires PostgreSQL")
+    cipher = Fernet(encryption_key.encode("ascii")) if encryption_key else None
     ledger = await PostgresLedger.open(dsn, settings.budget_usd_micros) if dsn else DemoLedger()
     try:
         async with httpx.AsyncClient(
             follow_redirects=False, trust_env=False,
+            cookies=CookieJar(policy=NoProviderCookies()),
             limits=httpx.Limits(max_connections=settings.max_inflight, max_keepalive_connections=32),
             timeout=httpx.Timeout(None, connect=3, pool=1),
         ) as client:
             app.state.router = Router(settings, ledger, client, keys, predictor)
+            app.state.workspaces = Workspaces(app.state.router, cipher) if cipher else None
             yield
     finally:
         await ledger.close()

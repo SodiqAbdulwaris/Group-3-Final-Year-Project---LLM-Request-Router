@@ -1,0 +1,16 @@
+{
+  "name": "group3-route-inspector",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/route-inspector.jsx --bundle --format=esm --target=es2022 --minify --legal-comments=eof --define:process.env.NODE_ENV=\\\"production\\\" --outfile=dist/route-inspector.js"
+  },
+  "dependencies": {
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.0"
+  }
+}

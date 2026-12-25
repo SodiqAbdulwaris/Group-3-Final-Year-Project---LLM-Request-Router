@@ -1,6 +1,6 @@
 # Deploy and operate the router
 
-Use the Docker Compose deployment for a single host. It runs the router with PostgreSQL, keeps the database off published ports, and mounts the route registry read-only. The gateway binds to the host loopback interface so you can put a TLS reverse proxy in front of it. Ollama is an optional service.
+Use the Docker Compose deployment for a single host. It runs the FastAPI router and Streamlit console with PostgreSQL, keeps the database off published ports, and mounts the route registry read-only. The gateway binds to the host loopback interface so you can put a TLS reverse proxy in front of it. Ollama is an optional service.
 
 ## Prerequisites
 
@@ -42,7 +42,7 @@ The shell examples use Bash. On Windows use WSL, Git Bash, or copy the commands 
 
    ```sh
    docker compose config --quiet
-   docker compose up -d --build --wait postgres router
+   docker compose up -d --build --wait postgres router ui
    curl --fail --silent --show-error http://127.0.0.1:8000/health
    curl --fail --silent --show-error http://127.0.0.1:8000/ready
    ```
@@ -56,7 +56,7 @@ The shell examples use Bash. On Windows use WSL, Git Bash, or copy the commands 
      -d '{"model":"auto","messages":[{"role":"user","content":"Describe Abuja in one short sentence."}],"max_tokens":64}'
    ```
 
-   Open `http://127.0.0.1:8000/ops` and enter the operator credential. An operator can inspect the request ID supplied in the response header using the redacted decision endpoint. Change the port in URLs if you set `ROUTER_PORT`.
+   Open `http://127.0.0.1:8501` and enter the operator credential in the **Operator** section. An operator can inspect the request ID supplied in the response header using the redacted decision endpoint. Use `ROUTER_PORT` for the API and `ROUTER_UI_PORT` for the console.
 
 ### Separate GPU service and local weights
 
@@ -78,6 +78,20 @@ Use `allowed_locations` for the deployment-wide residency allowlist. The operato
 
 Place the trained artifact in `config/` and set `ROUTER_MODEL_ARTIFACT` in `.env` to its container path, such as `/config/model.json`. Keep deployment IDs aligned with the IDs used in the training data. Record the artifact hash next to the registry revision so you can reproduce a route. Reference the evaluation guide to train and validate an artifact on held-out data.
 
+## Enable bring-your-own-key workspaces
+
+Start with `examples/workspaces.json` as `config/router.json` if developers will supply all hosted providers themselves. An existing static registry can coexist with workspace registries. The operator bootstrap client can access only static deployments. A workspace gateway key can access only its own connected deployments.
+
+Generate a Fernet credential-encryption key and set `ROUTER_CREDENTIAL_KEY` in the gateway's secret configuration. Generate it once per installation and share it across all API replicas.
+
+```sh
+uv run --locked python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Store the encryption key separately from the database backup. Existing provider credentials require the same key after restart or restore. Coordinate encryption-key rotation with a maintenance window and credential re-registration or a controlled re-encryption migration. Management and gateway keys use indexed digests of uniformly generated secrets and cannot be read back. The operator can rotate a lost management key through the API. The application encrypts provider keys before PostgreSQL stores them.
+
+Deploy the console at its own origin, such as `console.example.com`, behind TLS. Forward Streamlit WebSocket upgrades, retain origin and XSRF protections, and use sticky connections if you run multiple console instances. The console process connects to the fixed `ROUTER_UI_API_URL` server-side. Place the gateway and console link on a trusted network or use verified TLS. The console image receives no bootstrap or provider credentials from Compose. Restrict access to operator endpoints at ingress as appropriate. Follow the [console guide](ui.md) to provision workspaces and issue keys.
+
 ## Production network and capacity
 
 | Concern | Operation |
@@ -89,14 +103,16 @@ Place the trained artifact in `config/` and set `ROUTER_MODEL_ARTIFACT` in `.env
 | Secrets | Use your platform's secret manager when possible. Rotate the client, operator and provider keys independently by updating the environment and recreating the router. Avoid dumping the effective Compose environment. |
 | Scale | Start with one API process. Set `max_inflight` and deployment `concurrency` for your model capacities. The spend ledger is shared across replicas, while concurrency and circuit-breaker state are worker-local. When scaling, size the backend capacities against the sum of per-replica limits and allow up to ten PostgreSQL connections per process. |
 | Shutdown | Drain traffic before a replacement. The container allows in-flight requests to finish within the configured deadline up to the shutdown grace period. A killed process may leave an unresolved reservation, which remains protected by the ledger. |
-| Releases | Use a versioned commit and image digest. Rebuild regularly against supported base-image updates. A clean build installs the locked Python runtime dependencies, and the final non-root container contains the app and dashboard. |
+| Releases | Use a versioned commit and image digest. Rebuild regularly against supported base-image updates. A clean build installs the locked Python runtime dependencies, and separate non-root images contain the API and Streamlit console. |
 
 If builds run behind an organization-supplied TLS inspection proxy, provide its trusted CA bundle to the dependency installation through a BuildKit secret. The CA file is mounted for that build step.
 
 ```sh
 docker build --secret id=build_ca,src=/absolute/path/to/trusted-ca-bundle.pem \
   -t group3-router:local .
-docker compose up -d --no-build --wait postgres router
+docker build --secret id=build_ca,src=/absolute/path/to/trusted-ca-bundle.pem \
+  --target ui -t group3-router-ui:local .
+docker compose up -d --no-build --wait postgres router ui
 ```
 
 ## Monitoring and reconciliation
@@ -120,7 +136,7 @@ The API omits request and response text in decision records. Logs at the reverse
 
 2. Store the corresponding route registry, model artifact checksum, and image digest with the backup. Validate a restore into a separate staging instance before using backups for recovery. Coordinate restores with billing records for attempts that happened after the backup.
 3. Rebuild the new router image in staging. Run the health, readiness, and completion check above plus your provider and policy acceptance checks.
-4. Recreate the router with `docker compose up -d --build --wait router`. Retain the PostgreSQL volume when stopping or replacing services. Use the previous tested image to roll back only when schema compatibility has been checked.
+4. Recreate the router with `docker compose up -d --build --wait router ui`. Retain the PostgreSQL volume when stopping or replacing services. Use the previous tested image to roll back only when schema compatibility has been checked.
 5. Use a new Compose project and a separate test database for rehearsals. The application checks that the configured budget matches the existing ledger on startup. Schedule an audited database change if you need to reset a budget period or change the limit. Account for unresolved reservations before moving to a new ledger.
 
 ### Troubleshooting
@@ -146,3 +162,13 @@ WHERE singleton AND spent_micros + reserved_micros <= limit_micros;
 ```
 
 Restart with the updated registry. Confirm `budget.frozen` is false in the summary and verify a small authorized request before restoring traffic.
+
+### Workspace accounting freezes
+
+For a workspace-specific breach, review that workspace's attempts and shared totals first. After the same billing and configuration checks, an authorized operator can clear the workspace freeze. Replace the UUID below with the verified workspace ID. The global ledger still applies.
+
+```sql
+UPDATE router_workspace SET frozen = false
+WHERE id = '00000000-0000-0000-0000-000000000000'
+  AND spent_micros + reserved_micros <= limit_micros;
+```

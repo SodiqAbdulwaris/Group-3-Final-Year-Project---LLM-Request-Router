@@ -4,28 +4,30 @@ import logging
 import math
 import secrets
 import time
-from pathlib import Path
 from time import monotonic
 from uuid import UUID, uuid4
 
 import asyncpg
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse, Response
 from pydantic import Field, ValidationError
 from starlette.requests import ClientDisconnect
 
-from app.config import MAX_BUDGET
+from app.config import MAX_BUDGET, Identifier
 from app.contracts import ChatRequest, Contract
 from app.execution.service import RouteError
 from app.routing.selector import Policy
+from app.workspaces import GatewayKeyCreate, ProviderConnection, WorkspaceCreate
 
-STATIC = Path(__file__).resolve().parents[2] / "dashboard"
 log = logging.getLogger(__name__)
-CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-       "base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 ERRORS = {
+    "workspaces_disabled": "Workspace management is disabled on this gateway.",
+    "workspace_item_not_found": "The requested item was not found in this workspace.",
+    "workspace_limit_reached": "This workspace has reached the configured item limit.",
+    "workspace_budget_exceeds_global_limit": "Workspace budget cannot exceed the gateway budget.",
+    "workspace_credentials_unavailable": "Workspace provider credentials could not be loaded.",
+    "unsupported_provider_capability": "The selected provider adapter does not support this capability.",
     "unauthorized": "A valid bearer credential is required.",
     "invalid_request": "The body or routing headers do not match the supported API.",
     "body_too_large": "The request exceeds the configured body limit.",
@@ -65,6 +67,28 @@ def authorised(request: Request, key: bytes | None):
 
 async def operator(request: Request):
     authorised(request, request.app.state.operator_key)
+
+
+def get_workspaces(request: Request):
+    workspaces = getattr(request.app.state, "workspaces", None)
+    if workspaces is None:
+        raise RouteError(503, "workspaces_disabled")
+    return workspaces
+
+
+async def manager(request: Request):
+    return await get_workspaces(request).manager(request.headers.get("authorization", ""))
+
+
+async def authenticate(request: Request):
+    auth = request.headers.get("authorization", "")
+    if secrets.compare_digest(auth.encode("utf-8"), request.app.state.api_key):
+        return None
+    if auth.startswith("Bearer g3_"):
+        workspaces = getattr(request.app.state, "workspaces", None)
+        if workspaces is not None:
+            return await workspaces.authenticate(auth)
+    raise RouteError(401, "unauthorized")
 
 
 async def read_body(request: Request, schema, limit: int):
@@ -113,7 +137,7 @@ def request_policy(request: Request, settings) -> Policy:
 def create_app(lifespan) -> FastAPI:
     api = FastAPI(title="Group 3 Router", version="1.0.0", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
-    api.mount("/ops/static", StaticFiles(directory=STATIC), name="operator-static")
+    api.state.inflight = 0
 
     @api.middleware("http")
     async def request_context(request: Request, call_next):
@@ -128,8 +152,7 @@ def create_app(lifespan) -> FastAPI:
             response = error(500, "internal_error")
         response.headers["X-Request-ID"] = request.state.id.hex
         response.headers["X-Content-Type-Options"] = "nosniff"
-        if not request.url.path.startswith("/ops/static/"):
-            response.headers["Cache-Control"] = "no-store"
+        response.headers["Cache-Control"] = "no-store"
         return response
 
     @api.exception_handler(RouteError)
@@ -151,24 +174,26 @@ def create_app(lifespan) -> FastAPI:
 
     @api.get("/v1/models")
     async def models(request: Request):
-        authorised(request, request.app.state.api_key)
+        await authenticate(request)
         return {"object": "list", "data": [{"id": "auto", "object": "model", "created": 0,
                                             "owned_by": "group3-router"}]}
 
     async def route(request: Request, preview: bool):
-        authorised(request, request.app.state.api_key)
-        router = request.app.state.router
-        if router.inflight >= router.settings.max_inflight:
+        state = request.app.state
+        base = state.router
+        if state.inflight >= base.settings.max_inflight:
             raise RouteError(429, "router_busy")
-        router.inflight += 1
+        state.inflight += 1
         try:
+            workspace = await authenticate(request)
+            router = await state.workspaces.router(*workspace) if workspace else base
             policy = request_policy(request, router.settings)
             body = await read_body(request, ChatRequest, router.settings.max_body_bytes)
             if preview:
                 return await router.preview(body, policy)
             completion = await router.run(body, request.state.id, policy, monotonic())
         finally:
-            router.inflight -= 1
+            state.inflight -= 1
         result = {
             "id": f"chatcmpl-{request.state.id.hex}", "object": "chat.completion",
             "created": int(time.time()), "model": completion.deployment,
@@ -188,10 +213,42 @@ def create_app(lifespan) -> FastAPI:
     async def preview(request: Request):
         return await route(request, True)
 
-    @api.get("/ops")
-    async def dashboard():
-        return FileResponse(STATIC / "index.html", headers={"Content-Security-Policy": CSP,
-                                                            "Referrer-Policy": "no-referrer"})
+    @api.post("/ops/workspaces", status_code=201, dependencies=[Depends(operator)])
+    async def create_workspace(request: Request):
+        return await get_workspaces(request).create(await read_body(request, WorkspaceCreate, 4096))
+
+    @api.get("/ops/workspaces", dependencies=[Depends(operator)])
+    async def list_workspaces(request: Request, limit: int = Query(50, ge=1, le=100),
+                              offset: int = Query(0, ge=0, le=100000)):
+        return {"workspaces": await get_workspaces(request).list(limit, offset)}
+
+    @api.post("/ops/workspaces/{workspace_id}/rotate-management-key", dependencies=[Depends(operator)])
+    async def rotate_management_key(request: Request, workspace_id: UUID):
+        return await get_workspaces(request).rotate_management_key(workspace_id)
+
+    @api.get("/manage/workspace")
+    async def workspace_details(request: Request, workspace_id: UUID = Depends(manager)):
+        return await get_workspaces(request).overview(workspace_id)
+
+    @api.put("/manage/providers/{id}")
+    async def save_provider(request: Request, id: Identifier, workspace_id: UUID = Depends(manager)):
+        body = await read_body(request, ProviderConnection, 8192)
+        await get_workspaces(request).save_provider(workspace_id, id, body)
+        return {"id": id}
+
+    @api.delete("/manage/providers/{id}", status_code=204)
+    async def remove_provider(request: Request, id: Identifier, workspace_id: UUID = Depends(manager)):
+        await get_workspaces(request).delete_provider(workspace_id, id)
+        return Response(status_code=204)
+
+    @api.post("/manage/keys", status_code=201)
+    async def create_key(request: Request, workspace_id: UUID = Depends(manager)):
+        return await get_workspaces(request).create_key(workspace_id, await read_body(request, GatewayKeyCreate, 4096))
+
+    @api.delete("/manage/keys/{id}", status_code=204)
+    async def remove_key(request: Request, id: UUID, workspace_id: UUID = Depends(manager)):
+        await get_workspaces(request).revoke_key(workspace_id, id)
+        return Response(status_code=204)
 
     @api.get("/ops/summary", dependencies=[Depends(operator)])
     async def summary(request: Request):

@@ -1,4 +1,4 @@
-"""One adapter for authorised OpenAI-compatible hosted and local servers."""
+"""Shared transport for OpenAI-compatible servers and Anthropic Messages."""
 import json
 import re
 from uuid import UUID
@@ -27,20 +27,24 @@ async def complete(
     client: httpx.AsyncClient, deployment: Deployment, key: str | None, request: ChatRequest,
     attempt_id: UUID,
 ) -> Completion:
-    body = request.model_dump(exclude_none=True)
-    body.pop("max_tokens", None)
-    body.pop("max_completion_tokens", None)
-    body.update(model=deployment.model)
-    body[deployment.output_limit_field] = request.output_tokens
     headers = {"Accept-Encoding": "identity", "X-Client-Request-Id": attempt_id.hex}
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
-    url = deployment.base_url.rstrip("/") + "/chat/completions"
+    base = deployment.base_url.rstrip("/")
+    if deployment.protocol == "anthropic":
+        body = anthropic_body(request, deployment.model)
+        headers.update({"x-api-key": key or "", "anthropic-version": "2023-06-01"})
+        url = base + "/messages"
+    else:
+        body = request.model_dump(exclude_none=True, exclude={"max_tokens", "max_completion_tokens"})
+        body.update(model=deployment.model)
+        body[deployment.output_limit_field] = request.output_tokens
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        url = base + "/chat/completions"
     upstream_request_id = None
     try:
         async with client.stream("POST", url, json=body, headers=headers) as response:
             status = response.status_code
-            provider_id = response.headers.get("x-request-id", "")
+            provider_id = response.headers.get("x-request-id") or response.headers.get("request-id", "")
             if re.fullmatch(r"[a-zA-Z0-9_.:-]{1,128}", provider_id):
                 upstream_request_id = provider_id
             if status != 200:
@@ -70,6 +74,8 @@ async def complete(
                               upstream_request_id=upstream_request_id) from exc
     try:
         result = json.loads(data)
+        if deployment.protocol == "anthropic":
+            result = anthropic_result(result)
         choice = result["choices"][0]
         message = choice["message"]
         if message.get("tool_calls") or message.get("function_call"):
@@ -94,3 +100,34 @@ async def complete(
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ProviderFailure("invalid_provider_response", retry=True, charged=True, health_failure=True,
                               upstream_request_id=upstream_request_id) from exc
+
+
+def anthropic_body(request: ChatRequest, model: str) -> dict:
+    body = {
+        "model": model, "max_tokens": request.output_tokens,
+        "messages": [message.model_dump() for message in request.messages if message.role != "system"],
+    }
+    system = [message.content for message in request.messages if message.role == "system"]
+    if system:
+        body["system"] = "\n\n".join(system)
+    if request.temperature is not None:
+        body["temperature"] = request.temperature
+    if request.top_p is not None:
+        body["top_p"] = request.top_p
+    return body
+
+
+def anthropic_result(result: dict) -> dict:
+    reason = {"end_turn": "stop", "stop_sequence": "stop", "max_tokens": "length",
+              "refusal": "content_filter"}[result["stop_reason"]]
+    content = "\n".join(block["text"] for block in result["content"] if block["type"] == "text")
+    if not content and reason != "content_filter":
+        raise ValueError("missing provider content")
+    usage = result.get("usage")
+    normalised = None
+    fields = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+    if isinstance(usage, dict) and "input_tokens" in usage:
+        counts = [usage.get(field, 0) for field in fields]
+        if all(type(value) is int and value >= 0 for value in counts):
+            normalised = {"prompt_tokens": sum(counts), "completion_tokens": usage.get("output_tokens")}
+    return {"choices": [{"message": {"content": content or None}, "finish_reason": reason}], "usage": normalised}

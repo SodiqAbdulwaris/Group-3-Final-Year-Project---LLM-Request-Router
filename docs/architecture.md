@@ -52,6 +52,15 @@ Breaker and latency state live in each process. Repeated transit or provider ava
 
 PostgreSQL keeps the shared budget, attempts and redacted request decisions. The ledger atomically reserves funds before dispatch and commits attempt settlement together with budget changes. Decision records store candidate estimates, exclusions, and policy revision. The registry digest covers thresholds, deployment settings, and the artifact revision when present. Attempts retain model ID, price, timing, outcome, and usage. The app excludes prompt and completion text, upstream error bodies, headers, provider keys, and raw DB exception messages from routine logs.
 
-The dashboard reports up to the latest 10,000 requests and attempts with ledger totals covering the database's lifetime. It uses a separate operator key. Decisions record predictions. Measured quality and calibration come from controlled replay, with commands in the evaluation guide. The app uses a single client key per installation. Put per-tenant authorization, edge rate limits and TLS at the ingress when serving multiple parties.
+The dashboard reports up to the latest 10,000 requests and attempts with ledger totals covering the database's lifetime. It uses a separate operator key. Decisions record predictions. Measured quality and calibration come from controlled replay, with commands in the evaluation guide. Workspaces have separate management identities and revocable gateway keys. The gateway shares its connection pool while routing each request through one workspace registry. Use TLS and per-key rate limits at ingress when serving multiple parties.
 
 The proposal's schema was reduced to the tables required for live operations. The ordered registry supplies policy and deployment settings. Attempts pin prices at dispatch. Evaluation manifests store dataset and split provenance offline. This keeps the request path independent of research data downloads and model training.
+
+
+## Separate workspace and gateway credentials
+
+An operator provisions each workspace. The workspace manager can configure preset hosted deployment endpoints and issue or revoke gateway keys. A gateway key authorizes inference and route previews for that workspace. The API verifies its digest on every request and fetches the scoped registry via a revision-keyed cache. A registry change advances its revision so later requests see replacements and removals across replicas. The bootstrap registry has its own distinct client key.
+
+Provider secrets use authenticated encryption under an installation key and are decrypted for server-to-provider calls. The Streamlit session holds only the credentials the user enters. The React inspector renders an allowlisted route preview and receives no secrets or prompts. Keep separate API and UI containers so the data path runs without frontend dependencies.
+
+Workspace reservation and settlement update both workspace and global budget rows in one PostgreSQL transaction. A measured charge above its reservation freezes the affected workspace and increments the shared breach counter. A static-registry breach freezes the shared ledger. The global cap guards subsequent admissions in either case.

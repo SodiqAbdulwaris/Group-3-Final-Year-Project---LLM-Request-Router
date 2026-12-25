@@ -1,6 +1,6 @@
 import asyncio
 import os
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import asyncpg
 import httpx
@@ -125,3 +125,137 @@ async def test_underestimation_records_breach_and_blocks_dispatch(ledger):
     await store.finish(attempt, "completed", "completed", 11, None, 10)
     assert (await store.summary())["budget"]["breaches"] == 1
     assert not await store.reserve(uuid4(), uuid4(), dep("one"), 0)
+
+
+async def test_byok_workspace_lifecycle_and_isolation(ledger):
+    import json
+    from contextlib import asynccontextmanager
+
+    from cryptography.fernet import Fernet
+
+    from app.api.gateway import create_app
+    from app.workspaces import Workspaces, credential_scope
+
+    store, _ = ledger
+    calls = []
+
+    def provider(request):
+        assert request.url.host == "mock-provider"
+        calls.append((request.url.path, request.headers.get("authorization") or request.headers.get("x-api-key")))
+        body = json.loads(request.content)
+        if request.url.path.endswith("/messages"):
+            assert request.headers["anthropic-version"] == "2023-06-01"
+            assert body["system"] == "Respond briefly."
+            assert "system" not in [message["role"] for message in body["messages"]]
+            return httpx.Response(200, json={
+                "content": [{"type": "text", "text": "Claude response"}], "stop_reason": "end_turn",
+                "usage": {"input_tokens": 8, "cache_read_input_tokens": 3, "output_tokens": 4},
+            })
+        if body["model"] == "b-disabled":
+            return httpx.Response(429)
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": body["model"]}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 8, "completion_tokens": 4},
+        })
+
+    cipher = Fernet(Fernet.generate_key())
+    settings = Settings(deployments=(), budget_usd_micros=1500)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as upstream:
+            base = Router(settings, store, upstream, {})
+            app.state.router = base
+            app.state.api_key = b"Bearer static-key"
+            app.state.operator_key = b"Bearer administrator-key"
+            app.state.workspaces = Workspaces(base, cipher, {
+                "openai": "https://mock-provider/v1", "anthropic": "https://mock-provider/v1",
+                "deepseek": "https://mock-provider/v1",
+            })
+            yield
+
+    def auth(token):
+        return {"Authorization": f"Bearer {token}"}
+
+    app = create_app(lifespan)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://app") as client:
+            async def new_workspace(name, limit):
+                created = await client.post("/ops/workspaces", json={"name": name, "budget_usd_micros": limit},
+                                            headers=auth("administrator-key"))
+                assert created.status_code == 201
+                owner = auth(created.json()["management_key"])
+                issued = await client.post("/manage/keys", json={"label": "server"}, headers=owner)
+                assert issued.status_code == 201
+                return owner, issued.json()
+
+            alpha, alpha_key = await new_workspace("Alpha", 400)
+            beta, beta_key = await new_workspace("Beta", 650)
+            valid_provider = {"model": "alpha-model", "provider": "openai", "api_key": "alpha-provider-secret",
+                              "context_tokens": 256, "max_output_tokens": 64, "latency_ms": 100,
+                              "quality": .5, "task_quality": {"code": .92},
+                              "input_micros_per_token": "1", "output_micros_per_token": "1"}
+            assert (await client.put("/manage/providers/same-id", headers=alpha, json=valid_provider)).status_code == 200
+            assert (await client.put("/manage/providers/same-id", headers=beta, json={
+                **valid_provider, "provider": "anthropic", "model": "claude-test",
+                "api_key": "beta-provider-secret",
+            })).status_code == 200
+            assert (await client.put("/manage/providers/broken", headers=beta, json={
+                **valid_provider, "provider": "deepseek", "model": "b-disabled",
+                "api_key": "beta-secondary-secret", "output_micros_per_token": "0",
+            })).status_code == 200
+            alpha_client = auth(alpha_key["key"])
+            beta_client = auth(beta_key["key"])
+            assert (await client.get("/manage/workspace", headers=alpha_client)).status_code == 401
+            assert (await client.get("/ops/summary", headers=beta)).status_code == 401
+            assert (await client.delete(f"/manage/keys/{alpha_key['id']}", headers=beta)).status_code == 404
+            assert (await client.put("/manage/providers/proxy", headers=alpha,
+                                    json={**valid_provider, "base_url": "http://127.0.0.1"})).status_code == 422
+            chat = {"model": "auto", "max_tokens": 32, "messages": [
+                {"role": "system", "content": "Respond briefly."}, {"role": "user", "content": "What is routing?"},
+            ]}
+            preview = await client.post("/v1/route", headers=alpha_client, json=chat)
+            assert [item["id"] for item in preview.json()["candidates"]] == ["same-id"]
+            code_request = {**chat, "messages": [{"role": "user", "content": "Debug this Python function."}]}
+            code_preview = await client.post("/v1/route", headers={
+                **alpha_client, "X-Router-Quality-Floor": ".8",
+            }, json=code_request)
+            assert code_preview.json()["selected"] == "same-id"
+            assert code_preview.json()["candidates"][0]["quality"] == .92
+            response = await client.post("/v1/chat/completions", headers=alpha_client, json=chat)
+            assert response.json()["choices"][0]["message"]["content"] == "alpha-model"
+            response = await client.post("/v1/chat/completions", headers=beta_client, json=chat)
+            assert response.status_code == 200, response.json()
+            assert response.json()["choices"][0]["message"]["content"] == "Claude response"
+            assert response.json()["usage"]["prompt_tokens"] == 11
+            assert calls == [("/v1/chat/completions", "Bearer alpha-provider-secret"),
+                             ("/v1/chat/completions", "Bearer beta-secondary-secret"),
+                             ("/v1/messages", "beta-provider-secret")]
+            alpha_info = await client.get("/manage/workspace", headers=alpha)
+            assert alpha_info.json()["budget"]["spent_usd_micros"] == 12
+            assert "alpha-provider-secret" not in alpha_info.text
+            assert alpha_key["key"] not in alpha_info.text
+            stored = await store.pool.fetchval("SELECT credential FROM router_workspace_provider WHERE id='broken'")
+            assert b"beta-secondary-secret" not in stored
+            beta_info = (await client.get("/manage/workspace", headers=beta)).json()
+            assert cipher.decrypt(stored) == credential_scope(UUID(beta_info["id"]), "broken") + b"beta-secondary-secret"
+            assert beta_info["budget"]["spent_usd_micros"] == 15
+            assert beta_info["budget"]["reserved_usd_micros"] == 256
+            assert (await client.post("/v1/chat/completions", headers=beta | {"X-Router-Privacy": "local-only"},
+                                      json=chat)).status_code == 401
+            assert (await client.post("/v1/chat/completions", headers=beta_client | {"X-Router-Privacy": "local-only"},
+                                      json=chat)).status_code == 409
+            await store.pool.execute("UPDATE router_workspace SET limit_micros=271 WHERE id=$1", UUID(beta_info["id"]))
+            before = (await store.summary())["budget"]
+            assert (await client.post("/v1/chat/completions", headers=beta_client, json=chat)).status_code == 429
+            assert (await store.summary())["budget"] == before
+            rotated = await client.post(f"/ops/workspaces/{beta_info['id']}/rotate-management-key",
+                                        headers=auth("administrator-key"))
+            assert rotated.status_code == 200
+            assert (await client.get("/manage/workspace", headers=beta)).status_code == 401
+            assert (await client.get("/manage/workspace", headers=auth(rotated.json()["management_key"]))).status_code == 200
+            assert (await client.get("/v1/models", headers=beta_client)).status_code == 200
+            assert (await client.delete("/manage/providers/same-id", headers=alpha)).status_code == 204
+            assert (await client.post("/v1/route", headers=alpha_client, json=chat)).json()["candidates"] == []
+            assert (await client.delete(f"/manage/keys/{alpha_key['id']}", headers=alpha)).status_code == 204
+            assert (await client.get("/v1/models", headers=alpha_client)).status_code == 401
