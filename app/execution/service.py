@@ -6,9 +6,8 @@ import logging
 from time import monotonic
 from uuid import UUID, uuid4
 
-import httpx
-
 from app.adapters import fake, openai
+from app.adapters.client import ProviderClient
 from app.adapters.openai import ProviderFailure
 from app.config import Settings
 from app.contracts import ChatRequest, Completion, Usage
@@ -28,7 +27,7 @@ class RouteError(Exception):
 
 
 class Router:
-    def __init__(self, settings: Settings, ledger, client: httpx.AsyncClient, keys: dict, predictor=None,
+    def __init__(self, settings: Settings, ledger, client: ProviderClient, keys: dict, predictor=None,
                  catalog=None, catalog_revision: str | None = None):
         self.settings = settings
         self.ledger = ledger

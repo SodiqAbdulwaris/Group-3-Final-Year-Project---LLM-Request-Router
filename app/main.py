@@ -1,23 +1,17 @@
 """ASGI entry point and per-worker resources."""
 import os
 from contextlib import asynccontextmanager
-from http.cookiejar import CookieJar, DefaultCookiePolicy
 from pathlib import Path
 
-import httpx
 from cryptography.fernet import Fernet
 
+from app.adapters.client import provider_client
 from app.api.gateway import create_app
 from app.config import load_settings
 from app.execution.service import Router
 from app.storage.ledger import DemoLedger, PostgresLedger
 from app.routing.benchmarks import BenchmarkCatalog
 from app.workspaces import Workspaces
-
-
-class NoProviderCookies(DefaultCookiePolicy):
-    def set_ok(self, cookie, request):
-        return False
 
 
 @asynccontextmanager
@@ -64,12 +58,7 @@ async def lifespan(app):
     cipher = Fernet(encryption_key.encode("ascii")) if encryption_key else None
     ledger = await PostgresLedger.open(dsn, settings.budget_usd_micros) if dsn else DemoLedger(settings.budget_usd_micros)
     try:
-        async with httpx.AsyncClient(
-            follow_redirects=False, trust_env=False,
-            cookies=CookieJar(policy=NoProviderCookies()),
-            limits=httpx.Limits(max_connections=settings.max_inflight, max_keepalive_connections=32),
-            timeout=httpx.Timeout(None, connect=3, pool=1),
-        ) as client:
+        async with provider_client(settings.max_inflight) as client:
             app.state.router = Router(settings, ledger, client, keys, predictor, catalog, catalog_revision)
             app.state.workspaces = Workspaces(app.state.router, cipher) if cipher else None
             yield
