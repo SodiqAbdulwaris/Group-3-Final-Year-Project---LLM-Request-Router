@@ -397,7 +397,8 @@ def calibration_panel(token: str, providers: list[dict]) -> None:
                     body = {"cases": cases, "max_output_tokens": output, "max_cost_usd_micros": cap}
                     intent = hashlib.sha256(json.dumps([chosen, body], sort_keys=True).encode()).hexdigest()
                     run = st.session_state.get("calibration_run")
-                    if run is None or run["intent"] != intent:
+                    # A finished run is replayed by its id, so a repeat submit needs a new one.
+                    if run is None or run["intent"] != intent or run.get("result", {}).get("status", "running") != "running":
                         run = {"intent": intent, "path": f"/manage/providers/{chosen}/calibrations/{uuid4()}"}
                     st.session_state.calibration_run = run
                     try:
