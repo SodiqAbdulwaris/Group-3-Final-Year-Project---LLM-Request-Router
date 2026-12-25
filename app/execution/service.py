@@ -14,6 +14,7 @@ from app.config import Settings
 from app.contracts import ChatRequest, Completion, Usage
 from app.execution.health import Health
 from app.routing.selector import Policy, analyse, cost, demand, rank
+from app.storage.ledger import WorkspaceBudgetUnavailable
 from routing_model import benchmark_margin
 
 log = logging.getLogger(__name__)
@@ -163,13 +164,16 @@ class Router:
                         remaining_budget -= candidate.reserve_usd_micros
                     if not failure.retry:
                         raise RouteError(502, failure.code)
+                except WorkspaceBudgetUnavailable:
+                    failures.append("workspace_budget_exhausted")
                 except TimeoutError as exc:
                     raise RouteError(504, "deadline_exceeded") from exc
                 finally:
                     health.release(epoch, health_result, upstream_ms)
 
-            if failures and all(f == "global_budget_exhausted" for f in failures):
-                raise RouteError(429, "global_budget_exhausted")
+            if failures and set(failures) <= {"global_budget_exhausted", "workspace_budget_exhausted"}:
+                code = "global_budget_exhausted" if "global_budget_exhausted" in failures else "workspace_budget_exhausted"
+                raise RouteError(429, code)
             if "provider_timeout" in failures:
                 raise RouteError(504, "upstream_timeout")
             if failures:

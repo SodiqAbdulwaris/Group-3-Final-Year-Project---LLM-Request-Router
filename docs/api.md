@@ -10,7 +10,7 @@ Use `Authorization: Bearer <ROUTER_API_KEY>` and `Content-Type: application/json
 | `POST /v1/chat/completions` | Route and generate one answer |
 | `POST /v1/route` | Explain the best currently eligible deployment without dispatch or reservation |
 | `GET /health` | Check process liveness |
-| `GET /ready` | Check gateway startup and ledger connectivity |
+| `GET /ready` | Check gateway startup and ledger connectivity. Returns 503 when the ledger cannot be checked promptly. |
 
 A completion uses the Chat Completions response shape, including `choices`, returned deployment ID in `model`, and token usage when the adapter receives usable counters. The response's `X-Request-ID` is also the operator decision lookup key.
 
@@ -45,7 +45,7 @@ Errors are returned as `{"error":{"message":"…","type":"…","param":null,"cod
 | 401 | Missing or incorrect bearer key |
 | 408 / 413 / 422 | Body read timeout, size limit, or unsupported payload or routing policy |
 | 409 | No deployment satisfies hard constraints or minimum quality |
-| 429 | Worker admission limit or no shared budget reservation |
+| 429 | Worker admission limit (`router_busy`), shared budget denial (`global_budget_exhausted`), or workspace budget denial (`workspace_budget_exhausted`) |
 | 502 / 504 | Upstream failure or deadline exhaustion |
 | 503 | A deployment is busy or cooling down, or storage is unavailable |
 

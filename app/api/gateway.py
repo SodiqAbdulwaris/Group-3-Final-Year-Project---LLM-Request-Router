@@ -34,6 +34,7 @@ ERRORS = {
     "body_timeout": "The request body arrived too slowly.",
     "no_eligible_deployment": "No deployment satisfies the supplied routing constraints.",
     "global_budget_exhausted": "The shared budget cannot reserve this attempt.",
+    "workspace_budget_exhausted": "The workspace budget cannot reserve this attempt.",
     "deployment_unavailable": "A deployment is busy or temporarily unavailable.",
     "deadline_exceeded": "The dispatch deadline expired.",
     "upstream_timeout": "The upstream model did not respond within its time allowance.",

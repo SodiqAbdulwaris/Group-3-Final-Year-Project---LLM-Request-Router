@@ -1,16 +1,18 @@
 import asyncio
 import os
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import asyncpg
 import httpx
 import pytest
 
+from app.api.gateway import create_app
 from app.config import Deployment, Settings
 from app.contracts import ChatRequest
 from app.execution.service import Router, RouteError
 from app.routing.selector import Policy
-from app.storage.ledger import PostgresLedger
+from app.storage.ledger import PostgresLedger, WorkspaceBudgetUnavailable
 
 pytestmark = pytest.mark.anyio
 DSN = os.getenv("TEST_POSTGRES_URL")
@@ -77,6 +79,83 @@ async def test_concurrent_workers_reserve_atomically_and_reconcile_once(ledger):
         await other.close()
 
 
+@pytest.mark.parametrize("workspace_scoped", [False, True])
+async def test_late_completion_preserves_manual_settlement(ledger, workspace_scoped):
+    store, _ = ledger
+    writer = store
+    if workspace_scoped:
+        workspace_id = uuid4()
+        await store.pool.execute(
+            "INSERT INTO router_workspace (id, name, management_digest, limit_micros) VALUES ($1, $2, $3, $4)",
+            workspace_id, "Review workspace", b"fixture-management-digest", 1500,
+        )
+        writer = PostgresLedger(store.pool, workspace_id)
+
+    pending, other = uuid4(), uuid4()
+    deployment = dep("one")
+    assert await writer.reserve(pending, uuid4(), deployment, 100)
+    assert await writer.reserve(other, uuid4(), deployment, 300)
+    await store.pool.execute("UPDATE router_attempt SET created_at=now()-interval '6 minutes' WHERE id=$1", pending)
+    assert await store.reconcile(pending, 40)
+
+    for state, actual in [("completed", 50), ("uncertain", None)]:
+        await writer.finish(pending, state, "completed", actual, None, 30)
+        budget = (await store.summary())["budget"]
+        assert (budget["spent_usd_micros"], budget["reserved_usd_micros"]) == (40, 300)
+        row = await store.pool.fetchrow("SELECT actual_micros, settled_at FROM router_attempt WHERE id=$1", pending)
+        assert row["actual_micros"] == 40
+        assert row["settled_at"] is not None
+        if workspace_scoped:
+            workspace = await store.pool.fetchrow(
+                "SELECT spent_micros, reserved_micros FROM router_workspace WHERE id=$1", workspace_id,
+            )
+            assert tuple(workspace) == (40, 300)
+
+    spent = 40
+    for race in (False, True):
+        attempt = uuid4()
+        assert await writer.reserve(attempt, uuid4(), deployment, 100)
+        await store.pool.execute("UPDATE router_attempt SET created_at=now()-interval '6 minutes' WHERE id=$1", attempt)
+        if race:
+            _, reconciled = await asyncio.gather(
+                writer.finish(attempt, "completed", "completed", 50, None, 30), store.reconcile(attempt, 60),
+            )
+        else:
+            await writer.finish(attempt, "completed", "completed", 50, None, 30)
+            reconciled = await store.reconcile(attempt, 60)
+            assert not reconciled
+        charged = 60 if reconciled else 50
+        assert await store.pool.fetchval("SELECT actual_micros FROM router_attempt WHERE id=$1", attempt) == charged
+        spent += charged
+        expected = (spent, 300)
+        budget = (await store.summary())["budget"]
+        assert (budget["spent_usd_micros"], budget["reserved_usd_micros"]) == expected
+        if workspace_scoped:
+            workspace = await store.pool.fetchrow(
+                "SELECT spent_micros, reserved_micros FROM router_workspace WHERE id=$1", workspace_id,
+            )
+            assert tuple(workspace) == expected
+
+
+async def test_readiness_returns_503_during_db_stall_and_recovers(ledger):
+    store, dsn = ledger
+    app = create_app(None)
+    async with (
+        asyncpg.create_pool(dsn, min_size=1, max_size=1, command_timeout=5, timeout=5) as probe_pool,
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://app") as client,
+    ):
+        app.state.router = SimpleNamespace(ledger=PostgresLedger(probe_pool))
+        assert (await client.get("/ready")).status_code == 200
+        async with store.pool.acquire() as db, db.transaction():
+            await db.execute("LOCK TABLE router_budget IN ACCESS EXCLUSIVE MODE")
+            response = await asyncio.wait_for(client.get("/ready"), timeout=2)
+            assert response.status_code == 503
+            assert response.json()["error"]["code"] == "storage_unavailable"
+            assert (await client.get("/health")).status_code == 200
+        assert (await client.get("/ready")).status_code == 200
+        assert probe_pool.get_idle_size() == 1
+
+
 async def test_fallback_and_unknown_charge_are_cumulative(ledger, body):
     store, _ = ledger
     calls = []
@@ -127,13 +206,45 @@ async def test_underestimation_records_breach_and_blocks_dispatch(ledger):
     assert not await store.reserve(uuid4(), uuid4(), dep("one"), 0)
 
 
+async def test_workspace_updates_roll_back_and_a_breach_freezes_only_its_budget(ledger):
+    store, _ = ledger
+    workspace_id = uuid4()
+    await store.pool.execute(
+        "INSERT INTO router_workspace (id, name, management_digest, limit_micros) VALUES ($1,$2,$3,300)",
+        workspace_id, "Budget fixture", b"budget-fixture-digest",
+    )
+    workspace = PostgresLedger(store.pool, workspace_id)
+    deployment = dep("one")
+    attempt = uuid4()
+    assert await workspace.reserve(attempt, uuid4(), deployment, 100)
+    with pytest.raises(asyncpg.UniqueViolationError):
+        await workspace.reserve(attempt, uuid4(), deployment, 50)
+    with pytest.raises(WorkspaceBudgetUnavailable):
+        await workspace.reserve(uuid4(), uuid4(), deployment, 201)
+    budget = (await store.summary())["budget"]
+    assert budget["reserved_usd_micros"] == 100
+    assert await store.pool.fetchval("SELECT reserved_micros FROM router_workspace WHERE id=$1", workspace_id) == 100
+    assert await store.pool.fetchval("SELECT count(*) FROM router_attempt") == 1
+
+    await workspace.finish(attempt, "completed", "completed", 101, None, 10)
+    budget = (await store.summary())["budget"]
+    assert (budget["spent_usd_micros"], budget["reserved_usd_micros"], budget["breaches"], budget["frozen"]) == (
+        101, 0, 1, False,
+    )
+    row = await store.pool.fetchrow("SELECT spent_micros, reserved_micros, frozen FROM router_workspace WHERE id=$1",
+                                    workspace_id)
+    assert tuple(row) == (101, 0, True)
+    with pytest.raises(WorkspaceBudgetUnavailable):
+        await workspace.reserve(uuid4(), uuid4(), deployment, 1)
+    assert await store.reserve(uuid4(), uuid4(), deployment, 1)
+
+
 async def test_byok_workspace_lifecycle_and_isolation(ledger):
     import json
     from contextlib import asynccontextmanager
 
     from cryptography.fernet import Fernet
 
-    from app.api.gateway import create_app
     from app.workspaces import Workspaces, credential_scope
 
     store, _ = ledger
@@ -247,7 +358,9 @@ async def test_byok_workspace_lifecycle_and_isolation(ledger):
                                       json=chat)).status_code == 409
             await store.pool.execute("UPDATE router_workspace SET limit_micros=271 WHERE id=$1", UUID(beta_info["id"]))
             before = (await store.summary())["budget"]
-            assert (await client.post("/v1/chat/completions", headers=beta_client, json=chat)).status_code == 429
+            denied = await client.post("/v1/chat/completions", headers=beta_client, json=chat)
+            assert denied.status_code == 429
+            assert denied.json()["error"]["code"] == "workspace_budget_exhausted"
             assert (await store.summary())["budget"] == before
             rotated = await client.post(f"/ops/workspaces/{beta_info['id']}/rotate-management-key",
                                         headers=auth("administrator-key"))
