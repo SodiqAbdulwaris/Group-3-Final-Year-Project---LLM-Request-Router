@@ -10,7 +10,11 @@ services:
       - postgres-data:/var/lib/postgresql/data
       - ./deploy/init-postgres.sh:/docker-entrypoint-initdb.d/10-router-app.sh:ro
     healthcheck:
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "router_app", "-d", "router"]
+      test:
+        - CMD-SHELL
+        - >-
+          PGPASSWORD="$$ROUTER_DATABASE_PASSWORD"
+          psql -h postgres -U router_app -d router -X -w -Atqc 'SELECT 1'
       interval: 5s
       timeout: 3s
       retries: 15
