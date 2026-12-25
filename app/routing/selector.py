@@ -74,7 +74,9 @@ def choose_order(candidates: list[Candidate], policy: Policy, target: float) -> 
         if len(group) > 1 and scale is not None and all(candidate.quality_scale == scale for candidate in group):
             group.sort(key=lambda candidate: -(candidate.quality or 0))
         cheapest.extend(group)
-    if policy.mode == "budget":
+    if policy.mode == "budget" or (
+        policy.quality_floor > 0 and any(candidate.evidence == "workspace_calibration" for candidate in candidates)
+    ):
         return cheapest
     by_id = {candidate.id: candidate for candidate in cheapest}
     scores = {candidate.id: candidate.quality for candidate in cheapest if candidate.quality is not None}
@@ -87,6 +89,7 @@ def rank(
     predicted: dict[str, float], availability: dict[str, tuple[bool, int]], remaining_ms: int,
     remaining_budget: int, attempted: set[str],
     benchmarks: BenchmarkCatalog | None = None, target_quality: float = 0.65,
+    calibration: dict[str, dict] | None = None,
 ) -> tuple[list[Candidate], list[Candidate]]:
     candidates = []
     output = request.output_tokens
@@ -95,7 +98,11 @@ def rank(
         score = predicted.get(d.id)
         evidence, source, scale = "learned", None, "learned"
         benchmark = benchmarks.lookup(d.model, task) if benchmarks else None
-        if score is None:
+        observed = calibration.get(d.id, {}).get(task) if calibration else None
+        if observed is not None:
+            score = observed["correct"] / observed["samples"]
+            evidence, source, scale = "workspace_calibration", observed["run_id"], "calibration"
+        elif score is None:
             if task in d.quality:
                 score, evidence, scale = d.quality[task], "operator_prior", "operator"
             elif benchmark:

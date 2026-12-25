@@ -28,7 +28,7 @@ class RouteError(Exception):
 
 class Router:
     def __init__(self, settings: Settings, ledger, client: ProviderClient, keys: dict, predictor=None,
-                 catalog=None, catalog_revision: str | None = None):
+                 catalog=None, catalog_revision: str | None = None, *, calibration: dict | None = None):
         self.settings = settings
         self.ledger = ledger
         self.client = client
@@ -36,11 +36,14 @@ class Router:
         self.predictor = predictor
         self.catalog = catalog
         self.catalog_revision = catalog_revision
+        self.calibration = calibration or {}
         policy_material = settings.model_dump(mode="json")
         if settings.allowed_locations is not None:
             policy_material["allowed_locations"] = sorted(settings.allowed_locations)
         policy_material["predictor_revision"] = getattr(predictor, "revision", None)
         policy_material["benchmark_revision"] = catalog_revision
+        if self.calibration:
+            policy_material["calibration"] = self.calibration
         self.policy_revision = hashlib.sha256(json.dumps(policy_material, sort_keys=True).encode()).hexdigest()
         self.registry = {d.id: d for d in settings.deployments}
         self.health = {
@@ -67,7 +70,8 @@ class Router:
         task, tokens, predicted = await self.features(request)
         complexity, target = demand(request, task, tokens)
         candidates, eligible = rank(self.settings, request, policy, task, tokens, predicted,
-                                    self.availability(), policy.deadline_ms, policy.cost_cap, set(), self.catalog, target)
+                                    self.availability(), policy.deadline_ms, policy.cost_cap, set(), self.catalog, target,
+                                    self.calibration)
         return {
             "mode": policy.mode, "difficulty": complexity,
             "target_quality": target if policy.mode == "auto" else None,
@@ -77,7 +81,11 @@ class Router:
             "selected": eligible[0].id if eligible else None, "policy_revision": self.policy_revision, "candidates": [c.public() for c in candidates],
         }
 
-    async def run(self, request: ChatRequest, request_id: UUID, policy: Policy, start: float) -> Completion:
+    async def run(self, request: ChatRequest, request_id: UUID, policy: Policy, start: float,
+                  *, calibration_probe: tuple[UUID, str] | None = None) -> Completion:
+        settings = self.settings
+        if calibration_probe:
+            settings = settings.model_copy(update={"deployments": (self.registry[calibration_probe[1]],), "max_attempts": 1})
         task, tokens, predicted = await self.features(request)
         complexity, target = demand(request, task, tokens)
         deadline = start + policy.deadline_ms / 1000
@@ -89,12 +97,13 @@ class Router:
         selected = None
 
         try:
-            while len(attempted) < self.settings.max_attempts:
+            while len(attempted) < settings.max_attempts:
                 remaining_ms = int((deadline - monotonic()) * 1000)
                 if remaining_ms <= 0:
                     raise RouteError(504, "deadline_exceeded")
-                candidates, eligible = rank(self.settings, request, policy, task, tokens, predicted,
-                                            self.availability(), remaining_ms, remaining_budget, attempted, self.catalog, target)
+                candidates, eligible = rank(settings, request, policy, task, tokens, predicted,
+                                            self.availability(), remaining_ms, remaining_budget, attempted, self.catalog, target,
+                                            self.calibration)
                 rounds.append({"remaining_ms": remaining_ms, "remaining_budget": remaining_budget,
                                "candidates": [c.public() for c in candidates]})
                 if not eligible:
@@ -123,7 +132,7 @@ class Router:
                         # Use a bounded share of the remaining deadline so an alternate can still run.
                         time_left = deadline - attempt_start
                         timeout = min(time_left, max(candidate.latency_ms * 2 / 1000, 0.25))
-                        if len(attempted) < self.settings.max_attempts:
+                        if len(attempted) < settings.max_attempts:
                             alternate = next((c for c in eligible[1:]
                                               if c.reserve_usd_micros + candidate.reserve_usd_micros <= remaining_budget),
                                              None)
@@ -191,6 +200,7 @@ class Router:
                     {"policy_revision": self.policy_revision,
                      "predictor_revision": getattr(self.predictor, "revision", None),
                      "benchmark_revision": self.catalog_revision, "difficulty": complexity,
+                     **({"calibration_id": str(calibration_probe[0])} if calibration_probe else {}),
                      "target_quality": target if policy.mode == "auto" else None,
                      "selected": selected, "rounds": rounds, "estimated_input_tokens": tokens, "failures": failures,
                      "policy": {"mode": policy.mode, "local_only": policy.local_only, "deadline_ms": policy.deadline_ms,

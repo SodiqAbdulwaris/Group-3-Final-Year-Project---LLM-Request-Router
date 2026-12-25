@@ -372,3 +372,126 @@ async def test_byok_workspace_lifecycle_and_isolation(ledger):
             assert (await client.post("/v1/route", headers=alpha_client, json=chat)).json()["candidates"] == []
             assert (await client.delete(f"/manage/keys/{alpha_key['id']}", headers=alpha)).status_code == 204
             assert (await client.get("/v1/models", headers=alpha_client)).status_code == 401
+
+
+async def test_workspace_calibration_selects_cheapest_adequate_connection(ledger):
+    import json
+    from contextlib import asynccontextmanager
+
+    from cryptography.fernet import Fernet
+
+    from app.workspaces import Workspaces
+
+    store, _ = ledger
+    calls = []
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def provider(request):
+        payload = json.loads(request.content)
+        number = int(payload["messages"][0]["content"].split()[1])
+        model = payload["model"]
+        calls.append(model)
+        if number == 91:
+            started.set()
+            await release.wait()
+        correct = model == "premium" or (model == "adequate" and number != 4) or number == 1
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "A" if correct else "B"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 8, "completion_tokens": 2},
+        })
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as upstream:
+            settings = Settings(deployments=(), budget_usd_micros=1500)
+            base = Router(settings, store, upstream, {})
+            app.state.router = base
+            app.state.api_key = b"Bearer bootstrap"
+            app.state.operator_key = b"Bearer administrator"
+            app.state.workspaces = Workspaces(base, Fernet(Fernet.generate_key()), {"openai": "https://fixture/v1"})
+            yield
+
+    app = create_app(lifespan)
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://app",
+    ) as client:
+        async def create_workspace(name):
+            response = await client.post("/ops/workspaces", headers={"Authorization": "Bearer administrator"},
+                                         json={"name": name, "budget_usd_micros": 1500})
+            return {"Authorization": "Bearer " + response.json()["management_key"]}
+
+        manager = await create_workspace("Calibration owner")
+        other = await create_workspace("Independent workspace")
+        key = (await client.post("/manage/keys", headers=manager, json={"label": "test"})).json()["key"]
+        auth = {"Authorization": "Bearer " + key}
+        prices = {"cheap": ".1", "adequate": ".2", "premium": ".3"}
+
+        async def save_provider(id, headers=manager):
+            response = await client.put(f"/manage/providers/{id}", headers=headers, json={
+                "model": id, "provider": "openai", "api_key": "fixture-private-provider-key", "context_tokens": 256,
+                "max_output_tokens": 64, "latency_ms": 100, "quality": 0.99,
+                "input_micros_per_token": prices[id], "output_micros_per_token": prices[id],
+            })
+            assert response.status_code == 200
+
+        for id in prices:
+            await save_provider(id)
+        await save_provider("adequate", other)
+
+        def batch(numbers):
+            return {"cases": [{"prompt": f"Calculate {n} and check the edge cases. Reply with A.", "answer": "A"}
+                              for n in numbers], "max_cost_usd_micros": 400}
+
+        cases = batch(range(1, 5))
+        before = f"/manage/providers/adequate/calibrations/{uuid4()}"
+        assert (await client.put(before, headers=auth, json=cases)).status_code == 401
+        denied = await client.put(before, headers=manager, json=cases | {"max_cost_usd_micros": 1})
+        assert denied.status_code == 409 and denied.json()["error"]["code"] == "calibration_cost_cap"
+        assert not calls
+        for id, correct in zip(prices, (1, 3, 4), strict=True):
+            url = f"/manage/providers/{id}/calibrations/{uuid4()}"
+            response = await client.put(url, headers=manager, json=cases)
+            assert response.status_code == 200, response.text
+            record = response.json()
+            assert (record["status"], record["correct"], record["samples"]) == ("completed", correct, 4)
+            assert len(record["request_ids"]) == 4
+            assert "check the edge cases" not in response.text and "fixture-private-provider-key" not in response.text
+            assert (await client.put(url, headers=manager, json=cases)).json() == record
+            assert (await client.get(url, headers=manager)).json() == record
+            assert (await client.get(url, headers=other)).status_code == 404
+            assert (await client.put(url, headers=manager, json=cases | {"max_cost_usd_micros": 401})).status_code == 409
+
+        prompt = {"model": "auto", "max_tokens": 16, "messages": [
+            {"role": "user", "content": "Calculate 5 and check the edge cases. Reply with A."},
+        ]}
+        assert calls == ["cheap"] * 4 + ["adequate"] * 4 + ["premium"] * 4
+        floor = auth | {"X-Router-Mode": "auto", "X-Router-Quality-Floor": ".75"}
+        preview = (await client.post("/v1/route", headers=floor, json=prompt)).json()
+        assert preview["target_quality"] == .8 and preview["selected"] == "adequate"
+        assert {c["id"]: (c["evidence"], c["reject"]) for c in preview["candidates"]} == {
+            "cheap": ("workspace_calibration", "quality"),
+            "adequate": ("workspace_calibration", None), "premium": ("workspace_calibration", None),
+        }
+        assert (await client.post("/v1/chat/completions", headers=floor, json=prompt)).json()["model"] == "adequate"
+        budget = auth | {"X-Router-Mode": "budget"}
+        assert (await client.post("/v1/chat/completions", headers=budget, json=prompt)).json()["model"] == "cheap"
+        assert (await client.get("/manage/workspace", headers=other)).json()["providers"][0]["calibration"] == {}
+
+        stale_url = f"/manage/providers/adequate/calibrations/{uuid4()}"
+        stale_batch = batch(range(91, 95))
+        in_flight = asyncio.create_task(client.put(stale_url, headers=manager, json=stale_batch))
+        try:
+            await asyncio.wait_for(started.wait(), 3)
+            assert (await client.put(stale_url, headers=manager, json=stale_batch)).json()["status"] == "running"
+            assert (await client.put(before, headers=manager, json=cases)).status_code == 409
+            await save_provider("adequate")
+        finally:
+            release.set()
+            stale = (await in_flight).json()
+        assert (stale["status"], stale["error"], stale["samples"]) == ("failed", "calibration_connection_changed", 1)
+        assert calls[-1] == "adequate" and len(calls) == 15
+        workspace = (await client.get("/manage/workspace", headers=manager)).json()
+        profiles = {p["id"]: p["calibration"] for p in workspace["providers"]}
+        assert profiles["adequate"] == {} and profiles["premium"]["math"]["correct"] == 4
+        assert workspace["budget"]["spent_usd_micros"] == 29
+        assert workspace["budget"]["reserved_usd_micros"] == 0

@@ -29,6 +29,23 @@ CREATE TABLE IF NOT EXISTS router_workspace_provider (
     PRIMARY KEY (workspace_id, id)
 );
 
+ALTER TABLE router_workspace_provider ADD COLUMN IF NOT EXISTS connection_revision uuid NOT NULL DEFAULT gen_random_uuid();
+ALTER TABLE router_workspace_provider ADD COLUMN IF NOT EXISTS calibration jsonb NOT NULL DEFAULT '{}';
+
+CREATE TABLE IF NOT EXISTS router_workspace_calibration (
+    workspace_id uuid NOT NULL REFERENCES router_workspace(id),
+    id uuid NOT NULL,
+    deployment text NOT NULL,
+    intent_digest bytea NOT NULL,
+    status text NOT NULL CHECK (status IN ('running', 'completed', 'failed', 'interrupted')),
+    expires_at timestamptz NOT NULL,
+    result jsonb NOT NULL,
+    PRIMARY KEY (workspace_id, id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS router_workspace_calibration_active ON router_workspace_calibration (workspace_id)
+    WHERE status = 'running';
+
 CREATE TABLE IF NOT EXISTS router_workspace_key (
     id uuid PRIMARY KEY,
     workspace_id uuid NOT NULL REFERENCES router_workspace(id),

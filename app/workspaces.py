@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 from cryptography.fernet import Fernet, InvalidToken
 from pydantic import Field, field_validator
 
+from app.calibration import WorkspaceCalibration
 from app.config import MAX_BUDGET, Deployment, Identifier, Task
 from app.contracts import Contract
 from app.execution.service import RouteError, Router
@@ -105,6 +106,7 @@ class Workspaces:
         self.cipher = cipher
         self.endpoints = ENDPOINTS if endpoints is None else endpoints
         self.cache: OrderedDict[UUID, tuple[int, Router]] = OrderedDict()
+        self.calibration = WorkspaceCalibration(self)
 
     async def create(self, body: WorkspaceCreate) -> dict:
         if body.budget_usd_micros > self.base.settings.budget_usd_micros:
@@ -158,7 +160,7 @@ class Workspaces:
         async with self.pool.acquire() as db, db.transaction(isolation="repeatable_read", readonly=True):
             revision = await db.fetchval("SELECT revision FROM router_workspace WHERE id=$1", workspace_id)
             rows = await db.fetch(
-                """SELECT id, configuration, credential FROM router_workspace_provider
+                """SELECT id, configuration, credential, calibration FROM router_workspace_provider
                    WHERE workspace_id=$1 ORDER BY id""", workspace_id,
             )
         existing = self.cache.get(workspace_id)
@@ -176,8 +178,9 @@ class Workspaces:
         except InvalidToken as exc:
             raise RouteError(503, "workspace_credentials_unavailable") from exc
         settings = self.base.settings.model_copy(update={"deployments": deployments, "quality_mode": "priors"})
+        calibration = {row["id"]: measured for row in rows if (measured := json.loads(row["calibration"]))}
         router = Router(settings, PostgresLedger(self.pool, workspace_id), self.base.client, keys,
-                        catalog=self.base.catalog, catalog_revision=self.base.catalog_revision)
+                        catalog=self.base.catalog, catalog_revision=self.base.catalog_revision, calibration=calibration)
         if existing is None or existing[0] < revision:
             self.cache[workspace_id] = (revision, router)
             self.cache.move_to_end(workspace_id)
@@ -193,7 +196,7 @@ class Workspaces:
                    FROM router_workspace WHERE id=$1""", workspace_id,
             )
             providers = await db.fetch(
-                """SELECT id, provider, configuration FROM router_workspace_provider
+                """SELECT id, provider, configuration, calibration FROM router_workspace_provider
                    WHERE workspace_id=$1 ORDER BY id""", workspace_id,
             )
             keys = await db.fetch(
@@ -209,6 +212,7 @@ class Workspaces:
             configuration = json.loads(item["configuration"])
             registry.append({"id": item["id"], "provider": item["provider"],
                              **{field: configuration[field] for field in fields},
+                             "calibration": json.loads(item["calibration"]),
                              "quality": configuration["quality"].get("general"),
                              "task_quality": {k: v for k, v in configuration["quality"].items() if k != "general"}})
         return {"id": str(workspace_id), "name": name, "budget": budget, "providers": registry,
@@ -229,7 +233,8 @@ class Workspaces:
                 """INSERT INTO router_workspace_provider (workspace_id,id,provider,configuration,credential)
                    VALUES ($1,$2,$3,$4::jsonb,$5)
                    ON CONFLICT (workspace_id,id) DO UPDATE SET provider=excluded.provider,
-                   configuration=excluded.configuration, credential=excluded.credential""",
+                   configuration=excluded.configuration, credential=excluded.credential,
+                   connection_revision=gen_random_uuid(), calibration='{}'::jsonb""",
                 workspace_id, id, body.provider, deployment.model_dump_json(), ciphertext,
             )
             await db.execute("UPDATE router_workspace SET revision=revision+1 WHERE id=$1", workspace_id)
