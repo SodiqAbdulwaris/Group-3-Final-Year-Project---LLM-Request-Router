@@ -31,16 +31,44 @@ Auto answered reasoning only, with qwen-max, and got 11/11. On general and math 
 
 Auto sent reasoning to Gemma because Qwen calibrated at 2/11 there. On the held-out reasoning cases Qwen scored 11/11 and Gemma 9/11. Calibration cost 1,244.
 
-## What this shows
+## How many calibration cases are needed
+
+Later the same day, every model in the hosted pool answered all 446 general, math and reasoning cases from both earlier plans once. `scripts/calibration_sample_size.py` then repeated calibration 2,000 times offline on random draws, applied the floor rule, and scored the choice on different cases.
+
+Accuracy of each model on the whole pool:
+
+| Model | General (316) | Math (51) | Reasoning (79) |
+| --- | --- | --- | --- |
+| qwen-flash | 47% | 53% | 76% |
+| qwen-plus | 65% | 63% | 61% |
+| qwen-max | 79% | 80% | 96% |
+
+"Cheapest" is qwen-flash on the same requests Auto answered. Price is Auto's token rate relative to qwen-flash, using the assumed rates.
+
+| Floor | Calibration cases | Auto answered | Auto correct | Cheapest correct | Price |
+| --- | --- | --- | --- | --- | --- |
+| 0.6 | 4 | 91% | 68% | 59% | 5.4x |
+| 0.6 | 11 | 98% | 68% | 59% | 5.3x |
+| 0.6 | 32 | 100% | 70% | 59% | 5.7x |
+| 0.8 | 4 | 60% | 77% | 63% | 10.7x |
+| 0.8 | 11 | 76% | 78% | 61% | 11.6x |
+| 0.8 | 24 | 62% | 84% | 64% | 15.4x |
+| 0.8 | 32 | 69% | 83% | 62% | 15.5x |
+
+- With a measured floor, Auto is more accurate than always using the cheapest model, and pays more for it. This is a trade, not a saving.
+- At floor 0.8 more cases mostly make the floor stricter in effect: fewer lucky draws pass, so Auto refuses more and uses qwen-max more. About 24 cases per task is where accuracy levels off, above the current limit of 16.
+- This is a simulation on one model pool. Tasks are weighted equally, draws reuse the same answers, and math has only 51 cases. It is evidence for choosing a sample size, not a measurement of production traffic.
+
+## What the two live runs show
 
 - The mechanism works: scores are measured, stored, and drive selection, and a model below the floor is never used.
 - It does **not** show that calibrated Auto beats Budget. In neither pool did it.
-- 11 samples are too few. Qwen scored 2/11 on reasoning in calibration and 11/11 on held-out reasoning cases. Temperature was checked and does not explain the hosted gap (qwen-flash: 15/33 at default, 16/33 at 0, on the calibration cases; this one-off check was not saved to `artifacts/`).
+- 11 samples are noisy. Qwen scored 2/11 on reasoning in calibration and 11/11 on held-out reasoning cases. Temperature was checked and does not explain the hosted gap (qwen-flash: 15/33 at default, 16/33 at 0, on the calibration cases; this one-off check was not saved to `artifacts/`).
 - A first hosted run exposed a scoring bug: `(B)` was marked wrong against `B`. It is fixed, and the tables above come from a rerun on a new seed.
 
 ## Next steps for a stronger result
 
-1. Allow more than 16 cases, or pool several runs per task.
+1. Raise the 16-case limit to at least 24, with a longer run budget than 45 seconds, or pool several runs per task.
 2. Compare the floor with a confidence bound instead of the raw fraction.
 3. Decide what Auto should do when nothing meets the floor: refuse (today) or use the best measured model and say so.
 4. Repeat over several seeds and report the spread.
