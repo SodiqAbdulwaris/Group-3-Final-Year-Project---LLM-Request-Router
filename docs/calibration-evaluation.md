@@ -56,7 +56,7 @@ Accuracy of each model on the whole pool:
 | 0.8 | 32 | 69% | 83% | 62% | 15.5x |
 
 - With a measured floor, Auto is more accurate than always using the cheapest model, and pays more for it. This is a trade, not a saving.
-- At floor 0.8 more cases mostly make the floor stricter in effect: fewer lucky draws pass, so Auto refuses more and uses qwen-max more. About 24 cases per task is where accuracy levels off, above the current limit of 16.
+- At floor 0.8 more cases mostly make the floor stricter in effect: fewer lucky draws pass, so Auto refuses more and uses qwen-max more. About 24 cases per task is where accuracy levels off. The limit was 16 when this was run and is now 32.
 - This is a simulation on one model pool. Tasks are weighted equally, draws reuse the same answers, and math has only 51 cases. It is evidence for choosing a sample size, not a measurement of production traffic.
 
 ## What the two live runs show
@@ -68,7 +68,7 @@ Accuracy of each model on the whole pool:
 
 ## Next steps for a stronger result
 
-1. Raise the 16-case limit to at least 24, with a longer run budget than 45 seconds, or pool several runs per task.
+1. Calibrate with 24 to 32 cases per task and repeat the live comparison. A provider that rate-limits can still fail a long run.
 2. Compare the floor with a confidence bound instead of the raw fraction.
 3. Decide what Auto should do when nothing meets the floor: refuse (today) or use the best measured model and say so.
 4. Repeat over several seeds and report the spread.
