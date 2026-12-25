@@ -6,6 +6,8 @@ The [live Auto routing pilot](live-auto-evaluation.md) compares Auto using opera
 
 The [trained routing evaluation](trained-routing-evaluation.md) fits the suitability artifact on matched Qwen and Gemma answers, tests it on a separate holdout, and compares it with the native Nemotron decision model.
 
+The [calibration evaluation](calibration-evaluation.md) tests whether measured scores let Auto choose the cheapest adequate model.
+
 ## Train and replay the synthetic fixture
 
 Run from the repository root with Python 3.12. Fitting and replay use the standard library and run on a CPU.

@@ -72,3 +72,28 @@ The next session should read both this addendum and the original handoff, then e
 3. If a new evaluation is required, keep calibration and held-out prompts disjoint, use task-homogeneous labelled cases, and report accuracy, cost, latency, and failures for Auto, Budget, and both fixed-model controls.
 4. Re-run the full suite and the relevant Windows/Chrome checks only with explicit authorization to execute them.
 
+## Update, 26 December 2026 (Claude, Sonnet 5.6)
+
+Branch `claude/calibration-finish`, built from `codex/production-router` at `3ae98ed`. The uncommitted work described above is now committed there in small pieces. `git log 3ae98ed..` is the change list.
+
+**Checked**
+
+- The 42-test claim held. The suite now has 59 tests, all passing on Windows with PostgreSQL 17.
+- The "pending" real-model comparison had finished. Auto at floor 0.6 refused all 36 held-out requests because no model reached it.
+- The pending OpenCode review never produced a verdict. It is still not an independent approval.
+- The console was exercised in a browser against real Alibaba models: connect, calibrate, preview, send.
+
+**Changed**
+
+- Fixed calibration scoring, which rejected `(B)` for `B`.
+- Added the `alibaba` workspace provider.
+- Fixed clipped budget figures and buttons, and the route table's labels and wrapping.
+- Added `scripts/eval_calibration.py` and the [calibration evaluation](calibration-evaluation.md).
+
+**Open**
+
+- Calibrated Auto has not beaten Budget. See the evaluation for why and what to try.
+- Consider replacing Streamlit with a plain page served by the gateway. The UI image is 716 MB against 242 MB for the gateway, mostly pandas, pyarrow and numpy.
+- PostgreSQL stays. A SQLite ledger could be a later single-machine option. No vector database is needed, since nothing stores vectors.
+- The OpenCode test key has no free allowance left.
+- Rebuild the route inspector after pulling: `npm run build` in `frontend/`.
