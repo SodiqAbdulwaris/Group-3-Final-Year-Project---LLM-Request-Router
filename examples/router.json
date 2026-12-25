@@ -1,0 +1,23 @@
+{
+  "budget_usd_micros": 20000000,
+  "max_request_cost_usd_micros": 250000,
+  "quality_floor": 0.55,
+  "default_deadline_ms": 60000,
+  "max_deadline_ms": 120000,
+  "deployments": [
+    {
+      "id": "ollama-small",
+      "kind": "local",
+      "location": "on-prem",
+      "base_url": "http://ollama:11434/v1",
+      "model": "qwen2.5:3b",
+      "context_tokens": 4096,
+      "max_output_tokens": 1024,
+      "input_micros_per_token": "0.05",
+      "output_micros_per_token": "0.5",
+      "latency_ms": 7000,
+      "concurrency": 2,
+      "quality": {"general": 0.6}
+    }
+  ]
+}

@@ -5,6 +5,22 @@ permissions:
 jobs:
   tests:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: router
+          POSTGRES_USER: router
+          POSTGRES_PASSWORD: test-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U router -d router"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 15
+    env:
+      TEST_POSTGRES_URL: postgresql://router:test-only@127.0.0.1:5432/router
     steps:
       - uses: actions/checkout@v4
         with:
@@ -12,5 +28,18 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
+          version: "0.13.9"
       - run: uv sync --locked
-      - run: uv run --locked pytest -q
+      - run: uv run --locked pytest -q --cov=app.routing.selector --cov=app.execution.service --cov-fail-under=70
+      - name: Build and boot the production image in demo mode
+        run: |
+          docker build -t group3-router:ci .
+          docker run -d --rm --name group3-router-ci -p 127.0.0.1:18000:8000 \
+            -e ROUTER_API_KEY=ci-demo-client -e ROUTER_OPERATOR_KEY=ci-demo-operator group3-router:ci
+          curl --fail --silent --show-error --retry 15 --retry-all-errors --retry-delay 1 http://127.0.0.1:18000/ready
+          curl --fail --silent --show-error http://127.0.0.1:18000/v1/chat/completions \
+            -H 'Authorization: Bearer ci-demo-client' -H 'Content-Type: application/json' \
+            -d '{"model":"auto","messages":[{"role":"user","content":"Hello"}]}'
+      - name: Show container logs on failure
+        if: failure()
+        run: docker logs group3-router-ci || true

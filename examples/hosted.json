@@ -1,0 +1,23 @@
+{
+  "budget_usd_micros": 20000000,
+  "max_request_cost_usd_micros": 250000,
+  "quality_floor": 0.55,
+  "deployments": [
+    {
+      "id": "openai-mini",
+      "kind": "hosted",
+      "location": "unspecified",
+      "base_url": "https://api.openai.com/v1",
+      "api_key_env": "OPENAI_API_KEY",
+      "model": "gpt-4.1-mini-2025-04-14",
+      "context_tokens": 32768,
+      "max_output_tokens": 4096,
+      "input_micros_per_token": "0.4",
+      "output_micros_per_token": "1.6",
+      "latency_ms": 5000,
+      "output_limit_field": "max_completion_tokens",
+      "json_mode": true,
+      "quality": {"general": 0.75}
+    }
+  ]
+}

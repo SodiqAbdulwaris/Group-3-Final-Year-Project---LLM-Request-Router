@@ -16,3 +16,4 @@ data/
 artifacts/
 *.pem
 *.key
+/config/
