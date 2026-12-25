@@ -1,6 +1,8 @@
 """Prompt analysis, feasibility checks and deterministic model selection."""
 from dataclasses import asdict, dataclass
 from decimal import ROUND_CEILING
+from itertools import groupby
+from operator import attrgetter
 from typing import Literal
 
 from app.config import Deployment, Settings
@@ -46,22 +48,32 @@ def estimate_input(request: ChatRequest) -> int:
     return 16 + sum(8 + len(m.content.encode("utf-8")) for m in request.messages)
 
 
+def routing_prompt(request: ChatRequest) -> str:
+    return next((m.content for m in reversed(request.messages) if m.role == "user"),
+                request.messages[-1].content)
+
+
 def analyse(request: ChatRequest) -> tuple[str, str, int]:
-    # The most recent user message defines intent. The entire history counts toward context.
-    prompt = next((m.content for m in reversed(request.messages) if m.role == "user"),
-                  request.messages[-1].content)
+    prompt = routing_prompt(request)
     return prompt, classify(prompt), estimate_input(request)
 
 
 def demand(request: ChatRequest, task: str, input_tokens: int) -> tuple[str, float]:
-    return prompt_demand(request.messages[-1].content, task, input_tokens, len(request.messages))
+    return prompt_demand(routing_prompt(request), task, input_tokens, len(request.messages))
 
 
 def choose_order(candidates: list[Candidate], policy: Policy, target: float) -> list[Candidate]:
-    cheapest = sorted(
+    ordered = sorted(
         (candidate for candidate in candidates if candidate.reject is None),
-        key=lambda c: (c.estimated_cost_usd_micros, c.latency_ms, -(c.quality or 0), c.id),
+        key=lambda c: (c.estimated_cost_usd_micros, c.latency_ms, c.id),
     )
+    cheapest = []
+    for _, tied in groupby(ordered, attrgetter("estimated_cost_usd_micros", "latency_ms")):
+        group = list(tied)
+        scale = group[0].quality_scale
+        if len(group) > 1 and scale is not None and all(candidate.quality_scale == scale for candidate in group):
+            group.sort(key=lambda candidate: -(candidate.quality or 0))
+        cheapest.extend(group)
     if policy.mode == "budget":
         return cheapest
     by_id = {candidate.id: candidate for candidate in cheapest}
