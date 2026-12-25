@@ -13,14 +13,23 @@ from app.routing.selector import Policy, analyse, cost
 
 RUN_SECONDS = 45
 LEASE_SECONDS = 75
+_WRAPPERS = (("**", "**"), ("*", "*"), ("`", "`"), ("$", "$"), ("(", ")"), ("[", "]"))
 
 
 def _bare(text: str) -> str:
-    """Drop presentation around an answer: emphasis, one pair of brackets, a final period."""
-    text = text.strip().rstrip(".").strip("*`$ ")
-    if len(text) > 2 and text[0] + text[-1] in ("()", "[]"):
-        text = text[1:-1]
-    return text.casefold()
+    """Drop presentation around an answer: final periods and matched pairs of emphasis or brackets.
+
+    A marker is removed only when it closes what it opened, so `*args` and `**` stay as written.
+    """
+    text = text.strip()
+    while True:
+        before = text
+        text = text.removesuffix(".").strip()
+        for left, right in _WRAPPERS:
+            if len(text) > len(left) + len(right) and text.startswith(left) and text.endswith(right):
+                text = text[len(left):-len(right)].strip()
+        if text == before:
+            return text.casefold()
 
 
 def matches(reply: str | None, answer: str) -> bool:
