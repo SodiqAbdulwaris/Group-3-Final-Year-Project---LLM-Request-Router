@@ -34,6 +34,7 @@ function h(tag, props = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(props)) {
     if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key === "value" && "defaultValue" in node) node.defaultValue = value; // survives form.reset()
     else if (key in node && key !== "list") node[key] = value;
     else node.setAttribute(key, value);
   }
@@ -42,6 +43,7 @@ function h(tag, props = {}, ...children) {
 }
 
 async function api(method, path, key, body, headers = {}) {
+  if (!/^[\x21-\x7e]+$/.test(key)) throw new Error("Enter a valid gateway, operator, or workspace key.");
   let response;
   try {
     response = await fetch(path, {
@@ -91,6 +93,9 @@ function form(children, submit, onsubmit) {
   const error = h("p", { className: "error", role: "alert" });
   const button = h("button", { type: "submit", className: "primary" }, submit);
   const node = h("form", {}, children, h("div", { className: "row" }, button), error);
+  node.addEventListener("invalid", (event) => {
+    for (let box = event.target.closest("details"); box; box = box.parentElement.closest("details")) box.open = true;
+  }, true);
   node.addEventListener("submit", async (event) => {
     event.preventDefault();
     const pressed = event.submitter ?? button;
@@ -112,11 +117,11 @@ function panel(title, ...children) {
 }
 
 // Each section is a login form until a key is accepted, then its own view.
-function section(id, label, probe, view) {
+function section(id, label, probe, hint, view) {
   const root = document.getElementById(id);
   const body = h("div");
   root.append(body);
-  const signOut = () => body.replaceChildren(form(
+  const signOut = () => body.replaceChildren(h("p", { className: "muted" }, hint), form(
     [field(label, { type: "password", name: "key", required: true, maxLength: 240, autocomplete: "off" })],
     "Connect",
     async (node) => {
@@ -131,9 +136,9 @@ function section(id, label, probe, view) {
 
 // ---- Playground
 
-function routeTable(preview) {
-  const rows = [...preview.candidates].sort(
-    (a, b) => a.estimated_cost_usd_micros - b.estimated_cost_usd_micros || a.id.localeCompare(b.id));
+function candidateTable(preview, eligibleOnly, order) {
+  const rows = preview.candidates.filter((c) => !eligibleOnly || !c.reject)
+    .sort((a, b) => a[order] - b[order] || a.id.localeCompare(b.id));
   const node = table(["Deployment", "Decision", "Estimated cost", "Reservation", "Latency", "Suitability"],
     rows.map((c) => [
       h("strong", {}, c.id),
@@ -141,20 +146,42 @@ function routeTable(preview) {
         c.reject ? REASONS[c.reject] ?? c.reject : c.id === preview.selected ? "Selected" : "Eligible"),
       money(c.estimated_cost_usd_micros), money(c.reserve_usd_micros), `${c.latency_ms} ms`,
       [Number.isFinite(c.quality) ? `${Math.round(c.quality * 100)}%` : "—",
-        h("small", {}, EVIDENCE[c.evidence] ?? c.evidence)],
+        h("small", { title: c.quality_source ?? "" }, EVIDENCE[c.evidence] ?? c.evidence)],
     ]));
   node.querySelectorAll("tbody tr").forEach((row, i) => { row.dataset.selected = rows[i].id === preview.selected; });
-  const target = preview.target_quality == null ? "" : ` · Advisory target ${Math.round(preview.target_quality * 100)}%`;
+  return node;
+}
+
+function routeTable(preview) {
+  const percent = (value) => `${Math.round(value * 100)}%`;
+  let rule = "";
+  if (preview.target_quality != null) {
+    rule = preview.candidates.some((c) => c.evidence === "benchmark")
+      ? ` · Comparable benchmark gap ≤ ${percent(preview.benchmark_score_margin ?? 0)}`
+      : ` · Advisory target ${percent(preview.target_quality)}`;
+    if (preview.difficulty) rule = ` · ${preview.difficulty}${rule}`;
+  }
+  const only = check("Eligible only", "only");
+  const order = select("Sort by", "order", [["estimated_cost_usd_micros", "Estimated cost"],
+    ["reserve_usd_micros", "Reservation"], ["latency_ms", "Latency"]]);
+  const holder = h("div");
+  const draw = () => holder.replaceChildren(candidateTable(preview, only.querySelector("input").checked, order.querySelector("select").value));
+  only.addEventListener("change", draw);
+  order.addEventListener("change", draw);
+  draw();
+  const eligible = preview.candidates.filter((c) => !c.reject).length;
   return [
     h("h2", {}, `Route preview: ${preview.selected ?? "no eligible deployment"}`),
     h("p", { className: "muted" },
-      `Task ${preview.task}${target} · Estimated input ${preview.estimated_input_tokens} tokens · Output limit ${preview.output_token_limit} tokens`),
-    node,
+      `${eligible} of ${preview.candidates.length} eligible · Task ${preview.task}${rule} · Estimated input ${preview.estimated_input_tokens} tokens · Output limit ${preview.output_token_limit} tokens`),
+    h("div", { className: "row" }, only, order),
+    holder,
   ];
 }
 
 function playground(key) {
   let history = [];
+  let conversation = 0; // bumped by "Clear history"
   const transcript = h("div");
   const result = h("div", { "aria-live": "polite" });
   const controls = panel("Routing controls",
@@ -183,12 +210,15 @@ function playground(key) {
       if (input.cap) headers["X-Router-Max-Cost-Micros"] = String(micros(input.cap));
       if (input.floor) headers["X-Router-Quality-Floor"] = input.floor;
       result.replaceChildren();
+      const asked = conversation;
       if (pressed === inspect) {
         const { data } = await api("POST", "/v1/route", key, body, headers);
+        if (asked !== conversation) return;
         result.replaceChildren(...routeTable(data));
         return;
       }
       const { data, requestId } = await api("POST", "/v1/chat/completions", key, body, headers);
+      if (asked !== conversation) return;
       const answer = data.choices[0].message.content || "No text returned.";
       history = [...messages, { role: "assistant", content: answer }].slice(-20);
       transcript.replaceChildren(...history.map((m) => h("div", { className: "card message" },
@@ -199,7 +229,7 @@ function playground(key) {
       node.elements.prompt.value = "";
     });
   request.querySelector(".row").append(inspect);
-  const clear = h("button", { type: "button", onclick: () => { history = []; transcript.replaceChildren(); result.replaceChildren(); } }, "Clear history");
+  const clear = h("button", { type: "button", onclick: () => { conversation += 1; history = []; transcript.replaceChildren(); result.replaceChildren(); } }, "Clear history");
   request.querySelector(".row").append(clear);
   return [transcript, request, result];
 }
@@ -213,10 +243,23 @@ function connections(key, workspace) {
   const notice = h("p", { className: "notice", role: "status" });
   const once = h("div"); // a freshly issued key, shown until dismissed
   const view = h("div");
+  const calibration = calibrationForm(); // kept across renders so a pending run is not lost
 
-  async function refresh(message = "") {
-    render((await api("GET", "/manage/workspace", key)).data);
+  function say(message, failed = false) {
+    notice.className = failed ? "error" : "notice";
     notice.textContent = message;
+  }
+  async function refresh() {
+    render((await api("GET", "/manage/workspace", key)).data);
+  }
+  // The change already happened; a failed reload must not look like a failed change.
+  async function changed(message) {
+    try {
+      await refresh();
+      say(message);
+    } catch (failure) {
+      say(`${message} The list could not be reloaded, so use Refresh workspace. ${failure.message}`, true);
+    }
   }
 
   function providerForm(providers) {
@@ -249,26 +292,28 @@ function connections(key, workspace) {
       };
       if (input.quality) body.quality = Number(input.quality);
       await api("PUT", `/manage/providers/${encodeURIComponent(input.id)}`, key, body);
-      await refresh("Provider saved.");
+      await changed("Provider saved.");
     }));
   }
 
-  function calibrationForm(providers) {
+  function calibrationForm() {
     let run = null; // reusing the id lets an identical resubmit read the same run back
+    const chooser = select("Deployment to calibrate", "id", []);
+    const scores = h("div");
     const status = h("div", { "aria-live": "polite" });
-    const show = (data) => {
+    const show = async (data) => {
       const done = data.status === "completed";
+      if (run) run.finished = data.status !== "running";
       status.replaceChildren(h("p", { className: done ? "good" : data.status === "failed" ? "bad" : "muted" },
         done ? `${data.deployment} scored ${data.correct}/${data.samples} on ${data.task}. Known cost ${money(data.known_cost_usd_micros)}. Set a quality floor in Playground to use it.`
           : data.status === "failed" ? ERRORS[data.error] ?? `Calibration failed: ${data.error}.` : `Calibration status: ${data.status}.`));
+      if (done) await changed("Calibration saved.");
     };
-    const scores = providers.flatMap((p) => Object.entries(p.calibration ?? {}).map(
-      ([task, s]) => [p.id, task, `${s.correct}/${s.samples}`]));
-    return panel("Calibrate a provider",
+    const node = panel("Calibrate a provider",
       h("p", { className: "muted" }, "Run the same labelled cases on each provider you want to compare. The provider receives the prompts and may charge for the calls."),
-      scores.length > 0 && table(["Deployment", "Task", "Correct"], scores),
+      scores,
       form([
-        select("Deployment to calibrate", "id", providers.map((p) => [p.id, p.id])),
+        chooser,
         field("Labelled cases (JSON)", { name: "cases", required: true, maxLength: 65536, value: JSON.stringify(STARTER_CASES, null, 2) }, "textarea"),
         h("div", { className: "grid" },
           field("Calibration budget (USD micros)", { type: "number", name: "cap", value: "100000", min: "0", required: true }),
@@ -283,30 +328,43 @@ function connections(key, workspace) {
         if (run?.intent !== intent || run.finished) {
           run = { intent, path: `/manage/providers/${encodeURIComponent(input.id)}/calibrations/${crypto.randomUUID()}` };
         }
+        const current = run;
+        const recheck = h("button", { type: "button", onclick: async () => {
+          try { await show((await api("GET", current.path, key)).data); } catch (error) { status.append(h("p", { className: "error" }, error.message)); }
+        } }, "Check calibration status");
         status.replaceChildren(h("p", { className: "muted" }, "Calibrating…"));
         try {
-          const { data } = await api("PUT", run.path, key, body);
-          run.finished = data.status !== "running";
-          show(data);
+          const { data } = await api("PUT", current.path, key, body);
+          await show(data);
+          if (data.status === "running") status.append(recheck);
         } catch (failure) {
-          status.replaceChildren(h("button", { type: "button", onclick: async () => {
-            try { show((await api("GET", run.path, key)).data); } catch (error) { status.append(h("p", { className: "error" }, error.message)); }
-          } }, "Check calibration status"));
+          status.replaceChildren(recheck);
           throw failure;
         }
       }),
       status);
+    node.update = (providers) => {
+      const list = chooser.querySelector("select");
+      const chosen = list.value;
+      list.replaceChildren(...providers.map((p) => h("option", { value: p.id }, p.id)));
+      if (providers.some((p) => p.id === chosen)) list.value = chosen;
+      const rows = providers.flatMap((p) => Object.entries(p.calibration ?? {}).map(
+        ([task, s]) => [p.id, task, `${s.correct}/${s.samples}`]));
+      scores.replaceChildren(...(rows.length ? [table(["Deployment", "Task", "Correct"], rows)] : []));
+    };
+    return node;
   }
 
   const removal = (title, label, options, path, done) => panel(title, form(
     [select(label, "id", options), h("label", { className: "check" }, h("input", { type: "checkbox", required: true }), "Confirm, this takes effect immediately")],
     title, async (node) => {
       await api("DELETE", `${path}/${encodeURIComponent(values(node).id)}`, key);
-      await refresh(done);
+      await changed(done);
     }));
 
   function render(data) {
     const { providers, keys } = data;
+    calibration.update(providers);
     view.replaceChildren(...[
       h("p", {}, `${data.name} · ${data.id}`),
       ...budgetCards(data.budget),
@@ -316,11 +374,12 @@ function connections(key, workspace) {
           Object.entries(p.calibration ?? {}).map(([t, s]) => `${t} ${s.correct}/${s.samples}`).join(", ") || "—"]))
         : h("p", { className: "muted" }, "No provider connections have been configured."),
       providerForm(providers),
-      providers.length > 0 && calibrationForm(providers),
+      providers.length > 0 && calibration,
       providers.length > 0 && removal("Remove provider", "Deployment to remove", providers.map((p) => [p.id, p.id]), "/manage/providers", "Provider removed."),
       h("h2", {}, "Gateway API keys"),
       h("p", { className: "muted" }, "Use this API base URL with model auto in your backend."),
       h("pre", {}, `${location.origin}/v1`),
+      h("small", {}, "This is the address you opened the console on. If clients reach the gateway by another hostname, use that instead."),
       keys.length ? table(["Label", "Prefix", "Created"], keys.map((k) => [k.label, k.prefix, k.created_at]))
         : h("p", { className: "muted" }, "No gateway API keys have been issued."),
       form([field("New key label", { name: "label", required: true, maxLength: 80, placeholder: "Backend production" })],
@@ -330,7 +389,7 @@ function connections(key, workspace) {
             h("p", { className: "good" }, "Gateway key issued. Copy it into your backend’s secret manager; it is not shown again."),
             h("pre", {}, issued.key),
             h("button", { type: "button", onclick: () => once.replaceChildren() }, "Dismiss gateway key")));
-          await refresh();
+          await changed("Gateway key issued.");
         }),
       once,
       keys.length > 0 && removal("Revoke key", "Key to revoke", keys.map((k) => [k.id, `${k.label} (${k.prefix})`]), "/manage/keys", "Gateway key revoked."),
@@ -338,7 +397,7 @@ function connections(key, workspace) {
   }
 
   render(workspace);
-  const reload = h("button", { type: "button", onclick: () => refresh().catch((error) => { notice.textContent = error.message; }) }, "Refresh workspace");
+  const reload = h("button", { type: "button", onclick: () => refresh().then(() => say(""), (error) => say(error.message, true)) }, "Refresh workspace");
   return [reload, notice, view];
 }
 
@@ -404,8 +463,10 @@ function route() {
   }
 }
 
-section("playground", "Gateway API key", "/v1/models", playground);
-section("connections", "Workspace management key", "/manage/workspace", connections);
-section("operator", "Operator key", "/ops/summary", operator);
+section("playground", "Gateway API key", "/v1/models",
+  "Issue a gateway key from Connections, or use the server’s bootstrap client key.", playground);
+section("connections", "Workspace management key", "/manage/workspace",
+  "A gateway operator can create a workspace and give you its management key.", connections);
+section("operator", "Operator key", "/ops/summary", "Use the operator key set on the server.", operator);
 addEventListener("hashchange", route);
 route();
