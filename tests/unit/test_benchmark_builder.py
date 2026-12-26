@@ -25,6 +25,7 @@ def test_csv_catalog_requires_real_numeric_scores_and_unique_pairs(tmp_path):
     source.write_text(header + example)
     converted = tmp_path / "catalog.json"
     write_json(converted, {"version": 1, "models": from_csv(source)})
+    assert b"\r\n" not in converted.read_bytes()
     catalog, _ = BenchmarkCatalog.load(converted)
     assert catalog.lookup("example-a", "code").sample_count == 20
     source.write_text(header + example * 2)

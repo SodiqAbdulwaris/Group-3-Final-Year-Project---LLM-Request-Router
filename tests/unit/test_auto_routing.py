@@ -1,7 +1,7 @@
 from app.config import Deployment, Settings
 from app.contracts import ChatRequest
 from app.routing.benchmarks import BenchmarkCatalog
-from app.routing.selector import Policy, analyse, demand, rank
+from app.routing.selector import Candidate, Policy, analyse, choose_order, demand, rank
 
 
 def deployment(id, rate):
@@ -42,3 +42,33 @@ def test_auto_conserves_budget_on_quick_requests_and_escalates_complex_work():
     assert ordering("Debug this Python function", "auto", cap=300)[1][0].id == "small"
     assert catalog.lookup("benchmark-large-unpinned", "code") is None
     assert catalog.lookup("benchmark-large", "extraction") is None
+
+
+def test_difficulty_uses_the_same_user_message_as_task_classification():
+    request = ChatRequest(model="auto", messages=(
+        {"role": "user", "content": "Debug this Python function."},
+        {"role": "assistant", "content": "Sure."},
+    ))
+    _, task, tokens = analyse(request)
+    assert task == "code"
+    assert demand(request, task, tokens) == ("complex", .80)
+
+
+def test_equal_cost_and_latency_use_stable_id_across_benchmark_scales():
+    candidates = [
+        Candidate("z-model", None, .95, "benchmark", 10, 20, 100, quality_scale="benchmark:easy"),
+        Candidate("a-model", None, .40, "benchmark", 10, 20, 100, quality_scale="benchmark:hard"),
+    ]
+    for mode in ("auto", "budget"):
+        ordered = choose_order(candidates, Policy(False, 1_000, 100, 0, mode), .65)
+        assert [candidate.id for candidate in ordered] == ["a-model", "z-model"]
+
+
+def test_equal_cost_and_latency_prefer_higher_quality_on_same_scale():
+    candidates = [
+        Candidate("a-model", None, .80, "benchmark", 10, 20, 100, quality_scale="benchmark:same"),
+        Candidate("z-model", None, .85, "benchmark", 10, 20, 100, quality_scale="benchmark:same"),
+    ]
+    for mode in ("auto", "budget"):
+        ordered = choose_order(candidates, Policy(False, 1_000, 100, 0, mode), .65)
+        assert [candidate.id for candidate in ordered] == ["z-model", "a-model"]

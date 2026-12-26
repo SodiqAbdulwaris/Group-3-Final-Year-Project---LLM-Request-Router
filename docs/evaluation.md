@@ -2,6 +2,12 @@
 
 The gateway starts with the operator’s configured quality scores. A suitability artifact adds a scored prediction for each covered deployment from the request text. The runtime keeps capability, location, context, estimated cost, and deadline checks in the gateway regardless of how quality scores are produced.
 
+The [live Auto routing pilot](live-auto-evaluation.md) compares Auto using operator priors, Budget, and two fixed GGUF models on a frozen MMLU and BIG-Bench Hard sample. It also checks the implementation and available evidence against the defence proposal.
+
+The [trained routing evaluation](trained-routing-evaluation.md) fits the suitability artifact on matched Qwen and Gemma answers, tests it on a separate holdout, and compares it with the native Nemotron decision model.
+
+The [calibration evaluation](calibration-evaluation.md) tests whether measured scores let Auto choose the cheapest adequate model.
+
 ## Train and replay the synthetic fixture
 
 Run from the repository root with Python 3.12. Fitting and replay use the standard library and run on a CPU.

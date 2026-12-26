@@ -1,8 +1,10 @@
+import asyncio
 from uuid import uuid4
 
 import httpx
 import pytest
 
+from app.adapters.client import ProviderPools
 from app.adapters.openai import ProviderFailure, complete
 from app.config import Deployment
 from app.contracts import ChatRequest
@@ -53,3 +55,28 @@ async def test_provider_rejection_does_not_retry(deployment, body):
     assert not exc.value.retry
     assert not exc.value.charged
     assert "private" not in str(exc.value)
+
+
+@pytest.mark.anyio
+async def test_cancelled_provider_stream_returns_its_pool_slot():
+    entered = asyncio.Event()
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200))) as client:
+        pools = ProviderPools([(client, 1)])
+
+        async def hold_stream():
+            async with pools.stream("GET", "https://example.test"):
+                entered.set()
+                await asyncio.Future()
+
+        task = asyncio.create_task(hold_stream())
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=2)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        async with asyncio.timeout(2):
+            async with pools.stream("GET", "https://example.test") as response:
+                assert response.status_code == 200

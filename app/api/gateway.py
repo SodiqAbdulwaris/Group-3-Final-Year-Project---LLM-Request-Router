@@ -4,6 +4,7 @@ import logging
 import math
 import secrets
 import time
+from contextlib import contextmanager
 from time import monotonic
 from uuid import UUID, uuid4
 
@@ -14,6 +15,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import Field, ValidationError
 from starlette.requests import ClientDisconnect
 
+from app.calibration import CalibrationBatch
 from app.config import MAX_BUDGET, Identifier
 from app.contracts import ChatRequest, Contract
 from app.execution.service import RouteError
@@ -28,12 +30,19 @@ ERRORS = {
     "workspace_budget_exceeds_global_limit": "Workspace budget cannot exceed the gateway budget.",
     "workspace_credentials_unavailable": "Workspace provider credentials could not be loaded.",
     "unsupported_provider_capability": "The selected provider adapter does not support this capability.",
+    "calibration_duplicate_prompt": "Each calibration case must have a distinct prompt.",
+    "calibration_mixed_tasks": "Use one task type per calibration run.",
+    "calibration_id_conflict": "This calibration ID was already used with different inputs.",
+    "calibration_in_progress": "This workspace already has a calibration running.",
+    "calibration_context_limit": "The selected provider cannot fit the calibration input and output.",
+    "calibration_cost_cap": "The worst-case calibration reservation exceeds the supplied cap or the per-request limit.",
     "unauthorized": "A valid bearer credential is required.",
     "invalid_request": "The body or routing headers do not match the supported API.",
     "body_too_large": "The request exceeds the configured body limit.",
     "body_timeout": "The request body arrived too slowly.",
     "no_eligible_deployment": "No deployment satisfies the supplied routing constraints.",
     "global_budget_exhausted": "The shared budget cannot reserve this attempt.",
+    "workspace_budget_exhausted": "The workspace budget cannot reserve this attempt.",
     "deployment_unavailable": "A deployment is busy or temporarily unavailable.",
     "deadline_exceeded": "The dispatch deadline expired.",
     "upstream_timeout": "The upstream model did not respond within its time allowance.",
@@ -179,22 +188,27 @@ def create_app(lifespan) -> FastAPI:
         return {"object": "list", "data": [{"id": "auto", "object": "model", "created": 0,
                                             "owned_by": "group3-router"}]}
 
-    async def route(request: Request, preview: bool):
+    @contextmanager
+    def admission(request: Request):
         state = request.app.state
-        base = state.router
-        if state.inflight >= base.settings.max_inflight:
+        if state.inflight >= state.router.settings.max_inflight:
             raise RouteError(429, "router_busy")
         state.inflight += 1
         try:
+            yield
+        finally:
+            state.inflight -= 1
+
+    async def route(request: Request, preview: bool):
+        state = request.app.state
+        with admission(request):
             workspace = await authenticate(request)
-            router = await state.workspaces.router(*workspace) if workspace else base
+            router = await state.workspaces.router(*workspace) if workspace else state.router
             policy = request_policy(request, router.settings)
             body = await read_body(request, ChatRequest, router.settings.max_body_bytes)
             if preview:
                 return await router.preview(body, policy)
             completion = await router.run(body, request.state.id, policy, monotonic())
-        finally:
-            state.inflight -= 1
         result = {
             "id": f"chatcmpl-{request.state.id.hex}", "object": "chat.completion",
             "created": int(time.time()), "model": completion.deployment,
@@ -241,6 +255,17 @@ def create_app(lifespan) -> FastAPI:
     async def remove_provider(request: Request, id: Identifier, workspace_id: UUID = Depends(manager)):
         await get_workspaces(request).delete_provider(workspace_id, id)
         return Response(status_code=204)
+
+    @api.put("/manage/providers/{id}/calibrations/{run_id}")
+    async def calibrate(request: Request, id: Identifier, run_id: UUID, workspace_id: UUID = Depends(manager)):
+        with admission(request):
+            cap = min(request.app.state.router.settings.max_body_bytes, 65536)
+            body = await read_body(request, CalibrationBatch, cap)
+            return await get_workspaces(request).calibration.run(workspace_id, id, run_id, body)
+
+    @api.get("/manage/providers/{id}/calibrations/{run_id}")
+    async def calibration_status(request: Request, id: Identifier, run_id: UUID, workspace_id: UUID = Depends(manager)):
+        return await get_workspaces(request).calibration.status(workspace_id, id, run_id)
 
     @api.post("/manage/keys", status_code=201)
     async def create_key(request: Request, workspace_id: UUID = Depends(manager)):

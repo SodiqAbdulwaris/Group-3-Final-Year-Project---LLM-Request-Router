@@ -6,6 +6,7 @@ from uuid import UUID
 import httpx
 from pydantic import ValidationError
 
+from app.adapters.client import ProviderClient
 from app.config import Deployment
 from app.contracts import ChatRequest, Completion, Usage
 
@@ -24,7 +25,7 @@ class ProviderFailure(Exception):
 
 
 async def complete(
-    client: httpx.AsyncClient, deployment: Deployment, key: str | None, request: ChatRequest,
+    client: ProviderClient, deployment: Deployment, key: str | None, request: ChatRequest,
     attempt_id: UUID,
 ) -> Completion:
     headers = {"Accept-Encoding": "identity", "X-Client-Request-Id": attempt_id.hex}

@@ -1,16 +1,18 @@
 import asyncio
 import os
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import asyncpg
 import httpx
 import pytest
 
+from app.api.gateway import create_app
 from app.config import Deployment, Settings
 from app.contracts import ChatRequest
 from app.execution.service import Router, RouteError
 from app.routing.selector import Policy
-from app.storage.ledger import PostgresLedger
+from app.storage.ledger import PostgresLedger, WorkspaceBudgetUnavailable
 
 pytestmark = pytest.mark.anyio
 DSN = os.getenv("TEST_POSTGRES_URL")
@@ -77,6 +79,83 @@ async def test_concurrent_workers_reserve_atomically_and_reconcile_once(ledger):
         await other.close()
 
 
+@pytest.mark.parametrize("workspace_scoped", [False, True])
+async def test_late_completion_preserves_manual_settlement(ledger, workspace_scoped):
+    store, _ = ledger
+    writer = store
+    if workspace_scoped:
+        workspace_id = uuid4()
+        await store.pool.execute(
+            "INSERT INTO router_workspace (id, name, management_digest, limit_micros) VALUES ($1, $2, $3, $4)",
+            workspace_id, "Review workspace", b"fixture-management-digest", 1500,
+        )
+        writer = PostgresLedger(store.pool, workspace_id)
+
+    pending, other = uuid4(), uuid4()
+    deployment = dep("one")
+    assert await writer.reserve(pending, uuid4(), deployment, 100)
+    assert await writer.reserve(other, uuid4(), deployment, 300)
+    await store.pool.execute("UPDATE router_attempt SET created_at=now()-interval '6 minutes' WHERE id=$1", pending)
+    assert await store.reconcile(pending, 40)
+
+    for state, actual in [("completed", 50), ("uncertain", None)]:
+        await writer.finish(pending, state, "completed", actual, None, 30)
+        budget = (await store.summary())["budget"]
+        assert (budget["spent_usd_micros"], budget["reserved_usd_micros"]) == (40, 300)
+        row = await store.pool.fetchrow("SELECT actual_micros, settled_at FROM router_attempt WHERE id=$1", pending)
+        assert row["actual_micros"] == 40
+        assert row["settled_at"] is not None
+        if workspace_scoped:
+            workspace = await store.pool.fetchrow(
+                "SELECT spent_micros, reserved_micros FROM router_workspace WHERE id=$1", workspace_id,
+            )
+            assert tuple(workspace) == (40, 300)
+
+    spent = 40
+    for race in (False, True):
+        attempt = uuid4()
+        assert await writer.reserve(attempt, uuid4(), deployment, 100)
+        await store.pool.execute("UPDATE router_attempt SET created_at=now()-interval '6 minutes' WHERE id=$1", attempt)
+        if race:
+            _, reconciled = await asyncio.gather(
+                writer.finish(attempt, "completed", "completed", 50, None, 30), store.reconcile(attempt, 60),
+            )
+        else:
+            await writer.finish(attempt, "completed", "completed", 50, None, 30)
+            reconciled = await store.reconcile(attempt, 60)
+            assert not reconciled
+        charged = 60 if reconciled else 50
+        assert await store.pool.fetchval("SELECT actual_micros FROM router_attempt WHERE id=$1", attempt) == charged
+        spent += charged
+        expected = (spent, 300)
+        budget = (await store.summary())["budget"]
+        assert (budget["spent_usd_micros"], budget["reserved_usd_micros"]) == expected
+        if workspace_scoped:
+            workspace = await store.pool.fetchrow(
+                "SELECT spent_micros, reserved_micros FROM router_workspace WHERE id=$1", workspace_id,
+            )
+            assert tuple(workspace) == expected
+
+
+async def test_readiness_returns_503_during_db_stall_and_recovers(ledger):
+    store, dsn = ledger
+    app = create_app(None)
+    async with (
+        asyncpg.create_pool(dsn, min_size=1, max_size=1, command_timeout=5, timeout=5) as probe_pool,
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://app") as client,
+    ):
+        app.state.router = SimpleNamespace(ledger=PostgresLedger(probe_pool))
+        assert (await client.get("/ready")).status_code == 200
+        async with store.pool.acquire() as db, db.transaction():
+            await db.execute("LOCK TABLE router_budget IN ACCESS EXCLUSIVE MODE")
+            response = await asyncio.wait_for(client.get("/ready"), timeout=2)
+            assert response.status_code == 503
+            assert response.json()["error"]["code"] == "storage_unavailable"
+            assert (await client.get("/health")).status_code == 200
+        assert (await client.get("/ready")).status_code == 200
+        assert probe_pool.get_idle_size() == 1
+
+
 async def test_fallback_and_unknown_charge_are_cumulative(ledger, body):
     store, _ = ledger
     calls = []
@@ -127,13 +206,45 @@ async def test_underestimation_records_breach_and_blocks_dispatch(ledger):
     assert not await store.reserve(uuid4(), uuid4(), dep("one"), 0)
 
 
+async def test_workspace_updates_roll_back_and_a_breach_freezes_only_its_budget(ledger):
+    store, _ = ledger
+    workspace_id = uuid4()
+    await store.pool.execute(
+        "INSERT INTO router_workspace (id, name, management_digest, limit_micros) VALUES ($1,$2,$3,300)",
+        workspace_id, "Budget fixture", b"budget-fixture-digest",
+    )
+    workspace = PostgresLedger(store.pool, workspace_id)
+    deployment = dep("one")
+    attempt = uuid4()
+    assert await workspace.reserve(attempt, uuid4(), deployment, 100)
+    with pytest.raises(asyncpg.UniqueViolationError):
+        await workspace.reserve(attempt, uuid4(), deployment, 50)
+    with pytest.raises(WorkspaceBudgetUnavailable):
+        await workspace.reserve(uuid4(), uuid4(), deployment, 201)
+    budget = (await store.summary())["budget"]
+    assert budget["reserved_usd_micros"] == 100
+    assert await store.pool.fetchval("SELECT reserved_micros FROM router_workspace WHERE id=$1", workspace_id) == 100
+    assert await store.pool.fetchval("SELECT count(*) FROM router_attempt") == 1
+
+    await workspace.finish(attempt, "completed", "completed", 101, None, 10)
+    budget = (await store.summary())["budget"]
+    assert (budget["spent_usd_micros"], budget["reserved_usd_micros"], budget["breaches"], budget["frozen"]) == (
+        101, 0, 1, False,
+    )
+    row = await store.pool.fetchrow("SELECT spent_micros, reserved_micros, frozen FROM router_workspace WHERE id=$1",
+                                    workspace_id)
+    assert tuple(row) == (101, 0, True)
+    with pytest.raises(WorkspaceBudgetUnavailable):
+        await workspace.reserve(uuid4(), uuid4(), deployment, 1)
+    assert await store.reserve(uuid4(), uuid4(), deployment, 1)
+
+
 async def test_byok_workspace_lifecycle_and_isolation(ledger):
     import json
     from contextlib import asynccontextmanager
 
     from cryptography.fernet import Fernet
 
-    from app.api.gateway import create_app
     from app.workspaces import Workspaces, credential_scope
 
     store, _ = ledger
@@ -247,7 +358,9 @@ async def test_byok_workspace_lifecycle_and_isolation(ledger):
                                       json=chat)).status_code == 409
             await store.pool.execute("UPDATE router_workspace SET limit_micros=271 WHERE id=$1", UUID(beta_info["id"]))
             before = (await store.summary())["budget"]
-            assert (await client.post("/v1/chat/completions", headers=beta_client, json=chat)).status_code == 429
+            denied = await client.post("/v1/chat/completions", headers=beta_client, json=chat)
+            assert denied.status_code == 429
+            assert denied.json()["error"]["code"] == "workspace_budget_exhausted"
             assert (await store.summary())["budget"] == before
             rotated = await client.post(f"/ops/workspaces/{beta_info['id']}/rotate-management-key",
                                         headers=auth("administrator-key"))
@@ -259,3 +372,126 @@ async def test_byok_workspace_lifecycle_and_isolation(ledger):
             assert (await client.post("/v1/route", headers=alpha_client, json=chat)).json()["candidates"] == []
             assert (await client.delete(f"/manage/keys/{alpha_key['id']}", headers=alpha)).status_code == 204
             assert (await client.get("/v1/models", headers=alpha_client)).status_code == 401
+
+
+async def test_workspace_calibration_selects_cheapest_adequate_connection(ledger):
+    import json
+    from contextlib import asynccontextmanager
+
+    from cryptography.fernet import Fernet
+
+    from app.workspaces import Workspaces
+
+    store, _ = ledger
+    calls = []
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def provider(request):
+        payload = json.loads(request.content)
+        number = int(payload["messages"][0]["content"].split()[1])
+        model = payload["model"]
+        calls.append(model)
+        if number == 91:
+            started.set()
+            await release.wait()
+        correct = model == "premium" or (model == "adequate" and number != 4) or number == 1
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "A" if correct else "B"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 8, "completion_tokens": 2},
+        })
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as upstream:
+            settings = Settings(deployments=(), budget_usd_micros=1500)
+            base = Router(settings, store, upstream, {})
+            app.state.router = base
+            app.state.api_key = b"Bearer bootstrap"
+            app.state.operator_key = b"Bearer administrator"
+            app.state.workspaces = Workspaces(base, Fernet(Fernet.generate_key()), {"openai": "https://fixture/v1"})
+            yield
+
+    app = create_app(lifespan)
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://app",
+    ) as client:
+        async def create_workspace(name):
+            response = await client.post("/ops/workspaces", headers={"Authorization": "Bearer administrator"},
+                                         json={"name": name, "budget_usd_micros": 1500})
+            return {"Authorization": "Bearer " + response.json()["management_key"]}
+
+        manager = await create_workspace("Calibration owner")
+        other = await create_workspace("Independent workspace")
+        key = (await client.post("/manage/keys", headers=manager, json={"label": "test"})).json()["key"]
+        auth = {"Authorization": "Bearer " + key}
+        prices = {"cheap": ".1", "adequate": ".2", "premium": ".3"}
+
+        async def save_provider(id, headers=manager):
+            response = await client.put(f"/manage/providers/{id}", headers=headers, json={
+                "model": id, "provider": "openai", "api_key": "fixture-private-provider-key", "context_tokens": 256,
+                "max_output_tokens": 64, "latency_ms": 100, "quality": 0.99,
+                "input_micros_per_token": prices[id], "output_micros_per_token": prices[id],
+            })
+            assert response.status_code == 200
+
+        for id in prices:
+            await save_provider(id)
+        await save_provider("adequate", other)
+
+        def batch(numbers):
+            return {"cases": [{"prompt": f"Calculate {n} and check the edge cases. Reply with A.", "answer": "A"}
+                              for n in numbers], "max_cost_usd_micros": 400}
+
+        cases = batch(range(1, 5))
+        before = f"/manage/providers/adequate/calibrations/{uuid4()}"
+        assert (await client.put(before, headers=auth, json=cases)).status_code == 401
+        denied = await client.put(before, headers=manager, json=cases | {"max_cost_usd_micros": 1})
+        assert denied.status_code == 409 and denied.json()["error"]["code"] == "calibration_cost_cap"
+        assert not calls
+        for id, correct in zip(prices, (1, 3, 4), strict=True):
+            url = f"/manage/providers/{id}/calibrations/{uuid4()}"
+            response = await client.put(url, headers=manager, json=cases)
+            assert response.status_code == 200, response.text
+            record = response.json()
+            assert (record["status"], record["correct"], record["samples"]) == ("completed", correct, 4)
+            assert len(record["request_ids"]) == 4
+            assert "check the edge cases" not in response.text and "fixture-private-provider-key" not in response.text
+            assert (await client.put(url, headers=manager, json=cases)).json() == record
+            assert (await client.get(url, headers=manager)).json() == record
+            assert (await client.get(url, headers=other)).status_code == 404
+            assert (await client.put(url, headers=manager, json=cases | {"max_cost_usd_micros": 401})).status_code == 409
+
+        prompt = {"model": "auto", "max_tokens": 16, "messages": [
+            {"role": "user", "content": "Calculate 5 and check the edge cases. Reply with A."},
+        ]}
+        assert calls == ["cheap"] * 4 + ["adequate"] * 4 + ["premium"] * 4
+        floor = auth | {"X-Router-Mode": "auto", "X-Router-Quality-Floor": ".75"}
+        preview = (await client.post("/v1/route", headers=floor, json=prompt)).json()
+        assert preview["target_quality"] == .8 and preview["selected"] == "adequate"
+        assert {c["id"]: (c["evidence"], c["reject"]) for c in preview["candidates"]} == {
+            "cheap": ("workspace_calibration", "quality"),
+            "adequate": ("workspace_calibration", None), "premium": ("workspace_calibration", None),
+        }
+        assert (await client.post("/v1/chat/completions", headers=floor, json=prompt)).json()["model"] == "adequate"
+        budget = auth | {"X-Router-Mode": "budget"}
+        assert (await client.post("/v1/chat/completions", headers=budget, json=prompt)).json()["model"] == "cheap"
+        assert (await client.get("/manage/workspace", headers=other)).json()["providers"][0]["calibration"] == {}
+
+        stale_url = f"/manage/providers/adequate/calibrations/{uuid4()}"
+        stale_batch = batch(range(91, 95))
+        in_flight = asyncio.create_task(client.put(stale_url, headers=manager, json=stale_batch))
+        try:
+            await asyncio.wait_for(started.wait(), 3)
+            assert (await client.put(stale_url, headers=manager, json=stale_batch)).json()["status"] == "running"
+            assert (await client.put(before, headers=manager, json=cases)).status_code == 409
+            await save_provider("adequate")
+        finally:
+            release.set()
+            stale = (await in_flight).json()
+        assert (stale["status"], stale["error"], stale["samples"]) == ("failed", "calibration_connection_changed", 1)
+        assert calls[-1] == "adequate" and len(calls) == 15
+        workspace = (await client.get("/manage/workspace", headers=manager)).json()
+        profiles = {p["id"]: p["calibration"] for p in workspace["providers"]}
+        assert profiles["adequate"] == {} and profiles["premium"]["math"]["correct"] == 4
+        assert workspace["budget"]["spent_usd_micros"] == 29
+        assert workspace["budget"]["reserved_usd_micros"] == 0

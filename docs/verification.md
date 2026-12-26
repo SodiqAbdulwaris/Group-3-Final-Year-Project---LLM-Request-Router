@@ -2,6 +2,8 @@
 
 The release combines OpenAI-compatible text generation, an operator dashboard, and a reproducible model-routing study. The app runs with CPU-only inference, a separate GPU inference service, or a hosted endpoint. The checked-in Docker Compose stack includes PostgreSQL and an optional Ollama service.
 
+See the [production hardening review](production-hardening-review.md) for the follow-up fixes and verification against the Streamlit and workspace changes.
+
 ## Checks completed
 
 | Check | Observed result |
@@ -33,6 +35,8 @@ The release combines OpenAI-compatible text generation, an operator dashboard, a
 | NFR-07–10 Privacy, maintainability, reproducibility and usability | Redaction, auth and contract tests, frozen dataset and artifact hashes, coverage gate and manual browser walkthrough |
 
 ## Before accepting production traffic
+
+The [Windows real-model report](local-model-capacity.md) adds measurements for Qwen 2.5 VL 3B and Gemma 4 E4B on an RTX 4070 Laptop GPU, plus a separate hosted Alibaba smoke test. It records the workload, observed capacity, and limits of that evidence.
 
 Run the deployment checks with real credentials, pinned provider IDs, serving limits, known tariffs, TLS, and provider-side caps. Use your expected traffic mix and sample size to establish a capacity target and health/deadline rules. Run a staged failure pilot and verify external provider invoices against the ledger. The paid hosted API and 3070 performance were unmeasured in this implementation. Confirm the selected learned or task policy on data from the actual model pool. Review the data terms before redistributing benchmark inputs or artifacts. The checked-in examples use illustrative priors and rates.
 

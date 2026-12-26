@@ -9,9 +9,71 @@ from app.config import Deployment
 from app.contracts import Usage
 
 RECENT_LIMIT = 10_000
+READY_IO_TIMEOUT_SECONDS = 0.5
+
+_RESERVE_ATTEMPT = """
+WITH shared AS (
+    UPDATE router_budget SET reserved_micros = reserved_micros + $7
+    WHERE singleton AND NOT frozen AND spent_micros + reserved_micros + $7 <= limit_micros
+    RETURNING singleton
+), workspace AS (
+    UPDATE router_workspace SET reserved_micros = reserved_micros + $7
+    WHERE id=$8 AND NOT frozen AND spent_micros + reserved_micros + $7 <= limit_micros
+      AND EXISTS (SELECT 1 FROM shared)
+    RETURNING id
+), inserted AS (
+    INSERT INTO router_attempt
+        (id, request_id, deployment, provider_model, input_rate, output_rate, reserved_micros, state, workspace_id)
+    SELECT $1, $2, $3, $4, $5, $6, $7, 'pending', $8 FROM shared
+    WHERE $8::uuid IS NULL OR EXISTS (SELECT 1 FROM workspace)
+    RETURNING id
+)
+SELECT CASE WHEN EXISTS (SELECT 1 FROM inserted) THEN 'granted'
+            WHEN EXISTS (SELECT 1 FROM shared) THEN 'workspace_denied'
+            ELSE 'shared_denied' END
+"""
+
+# Both settlement paths update the attempt once, then apply its balance changes in the same statement.
+_SETTLE_BALANCES = """
+, shared AS (
+    UPDATE router_budget AS budget
+    SET reserved_micros=budget.reserved_micros-attempt.reserved_micros,
+        spent_micros=budget.spent_micros+attempt.actual_micros,
+        breaches=budget.breaches+CASE WHEN attempt.actual_micros > attempt.reserved_micros THEN 1 ELSE 0 END,
+        frozen=budget.frozen OR (attempt.workspace_id IS NULL AND attempt.actual_micros > attempt.reserved_micros)
+    FROM updated AS attempt WHERE budget.singleton AND attempt.actual_micros IS NOT NULL
+    RETURNING attempt.reserved_micros, attempt.actual_micros, attempt.workspace_id
+), workspace AS (
+    UPDATE router_workspace AS budget
+    SET reserved_micros=budget.reserved_micros-attempt.reserved_micros,
+        spent_micros=budget.spent_micros+attempt.actual_micros,
+        frozen=budget.frozen OR attempt.actual_micros > attempt.reserved_micros
+    FROM shared AS attempt WHERE budget.id=attempt.workspace_id
+)
+SELECT EXISTS (SELECT 1 FROM updated)
+"""
+
+_FINISH_ATTEMPT = """
+WITH updated AS (
+    UPDATE router_attempt
+    SET state=$2, outcome=$3, actual_micros=$4, prompt_tokens=$5, completion_tokens=$6,
+        elapsed_ms=$7, upstream_request_id=$8, settled_at=CASE WHEN $4::bigint IS NULL THEN NULL ELSE now() END
+    WHERE id=$1 AND state='pending' AND settled_at IS NULL
+    RETURNING reserved_micros, actual_micros, workspace_id
+)
+""" + _SETTLE_BALANCES
+
+_RECONCILE_ATTEMPT = """
+WITH updated AS (
+    UPDATE router_attempt SET settled_at=now(), actual_micros=$2
+    WHERE id=$1 AND settled_at IS NULL AND state IN ('pending','uncertain')
+      AND created_at < now() - interval '5 minutes'
+    RETURNING reserved_micros, actual_micros, workspace_id
+)
+""" + _SETTLE_BALANCES
 
 
-class ReservationDenied(Exception):
+class WorkspaceBudgetUnavailable(Exception):
     """Abort a transaction when a workspace limit rejects its reservation."""
 
 
@@ -43,76 +105,27 @@ class PostgresLedger:
         await self.pool.close()
 
     async def reserve(self, attempt_id: UUID, request_id: UUID, deployment: Deployment, amount: int) -> bool:
-        try:
-            async with self.pool.acquire() as db, db.transaction():
-                granted = await db.fetchval(
-                    """UPDATE router_budget SET reserved_micros = reserved_micros + $1
-                    WHERE singleton AND NOT frozen AND spent_micros + reserved_micros + $1 <= limit_micros
-                    RETURNING true""", amount,
-                )
-                if not granted:
-                    return False
-                if self.workspace_id and not await db.fetchval(
-                    """UPDATE router_workspace SET reserved_micros = reserved_micros + $2
-                    WHERE id=$1 AND NOT frozen AND spent_micros + reserved_micros + $2 <= limit_micros
-                    RETURNING true""", self.workspace_id, amount,
-                ):
-                    raise ReservationDenied
-                await db.execute(
-                    """INSERT INTO router_attempt
-                    (id, request_id, deployment, provider_model, input_rate, output_rate,
-                     reserved_micros, state, workspace_id)
-                    VALUES ($1,$2,$3,$4,$5,$6,$7,'pending',$8)""",
-                    attempt_id, request_id, deployment.id, deployment.model, deployment.input_micros_per_token,
-                    deployment.output_micros_per_token, amount, self.workspace_id,
-                )
-        except ReservationDenied:
-            return False
-        return True
+        args = (attempt_id, request_id, deployment.id, deployment.model, deployment.input_micros_per_token,
+                deployment.output_micros_per_token, amount, self.workspace_id)
+        if self.workspace_id is None:
+            return await self.pool.fetchval(_RESERVE_ATTEMPT, *args) == "granted"
+
+        # A workspace refusal rolls back the provisional shared reservation.
+        async with self.pool.acquire() as db, db.transaction():
+            outcome = await db.fetchval(_RESERVE_ATTEMPT, *args)
+            if outcome == "workspace_denied":
+                raise WorkspaceBudgetUnavailable
+            return outcome == "granted"
 
     async def finish(self, attempt_id: UUID, state: str, outcome: str, actual: int | None,
                      usage: Usage | None, elapsed_ms: int, upstream_request_id: str | None = None):
-        async with self.pool.acquire() as db, db.transaction():
-            attempt = await db.fetchrow(
-                """UPDATE router_attempt
-                SET state=$2, outcome=$3, actual_micros=$4, prompt_tokens=$5, completion_tokens=$6,
-                    elapsed_ms=$7, upstream_request_id=$8, settled_at=CASE WHEN $4::bigint IS NULL THEN NULL ELSE now() END
-                WHERE id=$1 AND state='pending' RETURNING reserved_micros, workspace_id""",
-                attempt_id, state, outcome, actual, usage.prompt_tokens if usage else None,
-                usage.completion_tokens if usage else None, elapsed_ms, upstream_request_id,
-            )
-            if attempt is not None and actual is not None:
-                await self._settle(db, attempt["reserved_micros"], actual, attempt["workspace_id"])
-
-    @staticmethod
-    async def _settle(db, reserved: int, actual: int, workspace_id: UUID | None):
-        await db.execute(
-            """UPDATE router_budget
-            SET reserved_micros=reserved_micros-$1, spent_micros=spent_micros+$2,
-                breaches=breaches+CASE WHEN $2::bigint > $1::bigint THEN 1 ELSE 0 END,
-                frozen=frozen OR ($3::boolean AND $2::bigint > $1::bigint)
-            WHERE singleton""", reserved, actual, workspace_id is None,
+        await self.pool.execute(
+            _FINISH_ATTEMPT, attempt_id, state, outcome, actual, usage.prompt_tokens if usage else None,
+            usage.completion_tokens if usage else None, elapsed_ms, upstream_request_id,
         )
-        if workspace_id:
-            await db.execute(
-                """UPDATE router_workspace
-                SET reserved_micros=reserved_micros-$2, spent_micros=spent_micros+$3,
-                    frozen=frozen OR $3::bigint > $2::bigint
-                WHERE id=$1""", workspace_id, reserved, actual,
-            )
 
     async def reconcile(self, attempt_id: UUID, actual: int) -> bool:
-        async with self.pool.acquire() as db, db.transaction():
-            attempt = await db.fetchrow(
-                """UPDATE router_attempt SET settled_at=now(), actual_micros=$2
-                WHERE id=$1 AND settled_at IS NULL AND state IN ('pending','uncertain')
-                AND created_at < now() - interval '5 minutes'
-                RETURNING reserved_micros, workspace_id""", attempt_id, actual,
-            )
-            if attempt is None:
-                return False
-            await self._settle(db, attempt["reserved_micros"], actual, attempt["workspace_id"])
-        return True
+        return await self.pool.fetchval(_RECONCILE_ATTEMPT, attempt_id, actual)
 
     async def unresolved(self) -> list[dict]:
         rows = await self.pool.fetch(
@@ -147,7 +160,10 @@ class PostgresLedger:
                 "attempts": [dict(attempt) for attempt in attempts]}
 
     async def ready(self):
-        if await self.pool.fetchval("SELECT 1 FROM router_budget WHERE singleton") != 1:
+        # asyncpg also bounds release and connection reset with the acquisition timeout.
+        async with self.pool.acquire(timeout=READY_IO_TIMEOUT_SECONDS) as db:
+            present = await db.fetchval("SELECT 1 FROM router_budget WHERE singleton", timeout=READY_IO_TIMEOUT_SECONDS)
+        if present != 1:
             raise asyncpg.InterfaceError("budget ledger is missing")
 
     async def summary(self) -> dict:

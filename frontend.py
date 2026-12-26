@@ -1,9 +1,11 @@
 """Streamlit console. This process calls the gateway with session-scoped credentials."""
+import hashlib
+import json
 import os
 import re
 from decimal import Decimal
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import streamlit as st
@@ -16,6 +18,7 @@ PROVIDERS = {
     "openai": "OpenAI",
     "deepseek": "DeepSeek",
     "zai": "Z.ai",
+    "alibaba": "Alibaba Cloud",
     "gemini": "Google Gemini",
     "anthropic": "Anthropic",
 }
@@ -37,6 +40,14 @@ ERROR_MESSAGES = {
     "workspace_limit_reached": "The workspace or gateway has reached its configured resource limit.",
     "workspace_budget_exceeds_global_limit": "Choose a workspace budget within the shared gateway limit.",
     "unsupported_provider_capability": "This provider does not support the selected capability.",
+    "calibration_duplicate_prompt": "Give each calibration case a different prompt.",
+    "calibration_mixed_tasks": "Use one task type per calibration run.",
+    "calibration_cost_cap": "Increase the approved cap or reduce the cases or output limit. Check the gateway's per-request limit.",
+    "calibration_context_limit": "The prompts and output allowance must fit the provider's limits.",
+    "calibration_in_progress": "This workspace already has a calibration running.",
+    "calibration_connection_changed": "The connection changed during calibration. Run a new calibration for the current connection.",
+    "calibration_usage_unavailable": "The provider did not report token usage. Check the operator ledger for the reservation.",
+    "calibration_reservation_breach": "Provider usage exceeded the reservation. Check the operator ledger.",
     "workspace_not_found": "The workspace could not be found.",
     "provider_not_found": "This provider connection no longer exists.",
     "key_not_found": "This gateway key no longer exists.",
@@ -49,7 +60,7 @@ AUTH_PATHS = {
 ROLE_STATE = {
     "client": ("chat_history", "chat_result", "route_preview", "playground_prompt", "clear_playground_prompt"),
     "operator": ("operator_summary", "operator_decision", "new_workspace"),
-    "management": ("workspace", "issued_key", "connections_notice"),
+    "management": ("workspace", "issued_key", "connections_notice", "calibration_run", "calibration_cases"),
 }
 STYLE = """
 <style>
@@ -57,6 +68,7 @@ STYLE = """
 [data-testid="stSidebar"] {border-right: 1px solid #c5d6db;}
 [data-testid="stMetric"] {background: #fff; border: 1px solid #c5d6db; border-radius: .85rem;
   padding: .8rem 1rem;}
+[data-testid="stMetricValue"] {font-size: 1.4rem;}
 [data-testid="stHeadingWithActionElements"] h1 {letter-spacing: -.045em;}
 .console-heading {border-bottom: 1px solid #c5d6db; padding: 0 0 1.05rem; margin-bottom: .4rem;}
 .console-heading h1 {font-size: clamp(2.05rem, 5vw, 3rem); letter-spacing: -.05em;
@@ -79,8 +91,8 @@ def gateway(
     if not token or any(not 33 <= ord(character) <= 126 for character in token):
         raise GatewayError("Enter a valid gateway, operator, or workspace key.")
     headers = {"Authorization": f"Bearer {token}", **(policy or {})}
-    completion = path == "/v1/chat/completions"
-    timeout = httpx.Timeout(130 if completion else 12, connect=3)
+    model_call = path == "/v1/chat/completions" or (method == "PUT" and "/calibrations/" in path)
+    timeout = httpx.Timeout(130 if model_call else 12, connect=3)
     try:
         with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
             response = client.request(method, API_URL + path, headers=headers, json=body)
@@ -243,9 +255,9 @@ def playground() -> None:
         st.session_state.playground_prompt = ""
     prompt = st.text_area("Prompt", key="playground_prompt", height=120, max_chars=24000,
                           placeholder="Ask a question or paste a task to route…")
-    send_col, inspect_col, _ = st.columns([1, 1, 3])
-    send = send_col.button("Send request", type="primary", width="stretch")
-    inspect_route = inspect_col.button("Inspect route", width="stretch")
+    with st.container(horizontal=True):
+        send = st.button("Send request", type="primary")
+        inspect_route = st.button("Inspect route")
     if (send or inspect_route) and not prompt.strip():
         st.error("Enter a prompt.")
     elif send or inspect_route:
@@ -356,6 +368,64 @@ def refresh_workspace(token: str) -> None:
     st.session_state.workspace, _ = gateway("GET", "/manage/workspace", token)
 
 
+def calibration_panel(token: str, providers: list[dict]) -> None:
+    with st.expander("Calibrate a provider"):
+        st.caption("Run the same labelled cases on each provider you want to compare. The selected provider receives the prompts and may charge for the calls.")
+        scores = [{"Deployment": p["id"], "Task": task, "Correct": profile["correct"], "Samples": profile["samples"],
+                   "Score": profile["score"]} for p in providers for task, profile in p.get("calibration", {}).items()]
+        if scores:
+            st.dataframe(scores, hide_index=True, width="stretch")
+        starter = [{"prompt": f"Calculate {left} + {right}. Reply with only the number.", "answer": str(left + right)}
+                   for left, right in ((7, 8), (19, 24), (27, 65), (146, 238))]
+        with st.form("provider_calibration"):
+            chosen = st.selectbox("Deployment to calibrate", [provider["id"] for provider in providers])
+            text = st.text_area("Labelled cases (JSON)", value=json.dumps(starter, indent=2), key="calibration_cases",
+                                max_chars=65_536, help="Supply 4–32 distinct prompts of one task type and one expected answer per prompt.")
+            left, right = st.columns(2)
+            cap = left.number_input("Calibration budget (USD micros)", min_value=0, value=100_000)
+            output = right.number_input("Calibration output tokens", min_value=1, max_value=128, value=32)
+            submitted = st.form_submit_button("Run calibration", type="primary")
+        if submitted:
+            try:
+                cases = json.loads(text)
+            except (ValueError, RecursionError):
+                st.error("Enter a JSON array of cases with prompt and answer fields.")
+            else:
+                if not isinstance(cases, list):
+                    st.error("Enter a JSON array of cases with prompt and answer fields.")
+                else:
+                    body = {"cases": cases, "max_output_tokens": output, "max_cost_usd_micros": cap}
+                    intent = hashlib.sha256(json.dumps([chosen, body], sort_keys=True).encode()).hexdigest()
+                    run = st.session_state.get("calibration_run")
+                    # A finished run is replayed by its id, so a repeat submit needs a new one.
+                    if run is None or run["intent"] != intent or run.get("result", {}).get("status", "running") != "running":
+                        run = {"intent": intent, "path": f"/manage/providers/{chosen}/calibrations/{uuid4()}"}
+                    st.session_state.calibration_run = run
+                    try:
+                        run["result"], _ = gateway("PUT", run["path"], token, body=body)
+                        refresh_workspace(token)
+                    except GatewayError as exc:
+                        st.error(str(exc))
+        if run := st.session_state.get("calibration_run"):
+            if st.button("Check calibration status"):
+                try:
+                    run["result"], _ = gateway("GET", run["path"], token)
+                    refresh_workspace(token)
+                except GatewayError as exc:
+                    st.error(str(exc))
+            if result := run.get("result"):
+                status = result["status"]
+                if status == "completed":
+                    st.success(f"{result['deployment']} scored {result['correct']}/{result['samples']} on {result['task']}.")
+                    st.caption(f"Known cost {money(result['known_cost_usd_micros'])}. Set a quality floor in Playground or your request headers to compare eligible providers.")
+                elif status == "failed":
+                    st.error(ERROR_MESSAGES.get(result.get("error"), "Calibration failed. Check the gateway and provider logs."))
+                else:
+                    st.info(f"Calibration status: {status}.")
+                if status != "running":
+                    st.button("Clear calibration result", on_click=st.session_state.pop, args=("calibration_run", None))
+
+
 def providers_panel(token: str, workspace: dict) -> None:
     st.subheader("Provider connections")
     providers = workspace.get("providers", [])
@@ -429,6 +499,7 @@ def providers_panel(token: str, workspace: dict) -> None:
                     st.rerun()
 
     if providers:
+        calibration_panel(token, providers)
         with st.expander("Remove a provider"):
             with st.form("remove_provider"):
                 chosen = st.selectbox("Deployment to remove", [provider["id"] for provider in providers])

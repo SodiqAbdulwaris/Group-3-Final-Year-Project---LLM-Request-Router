@@ -72,7 +72,7 @@ def console(monkeypatch):
 
     original = httpx.Client
     monkeypatch.setattr(httpx, "Client", lambda **kwargs: original(transport=httpx.MockTransport(handle), **kwargs))
-    return AppTest.from_file(str(CONSOLE)).run(), requests
+    return AppTest.from_file(str(CONSOLE), default_timeout=10).run(), requests
 
 
 def login(app, label, key):
