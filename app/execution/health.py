@@ -12,8 +12,15 @@ class Health:
     reopen_at: float = 0
     probe: bool = False
     inflight: int = 0
-    latency_ms: float | None = None
+    sample_ms: float | None = None
+    sampled_at: float = 0
     epoch: int = 0
+
+    @property
+    def latency_ms(self) -> float | None:
+        """Measured latency while it is recent. A model too slow to select gets no new samples,
+        so an old one must expire or a single cold start would exclude it until restart."""
+        return self.sample_ms if monotonic() - self.sampled_at < self.cooldown else None
 
     @property
     def state(self) -> str:
@@ -39,8 +46,9 @@ class Health:
         was_probe = self.probe
         self.probe = False
         if success is True:
-            self.latency_ms = (elapsed_ms if self.latency_ms is None
-                               else 0.2 * elapsed_ms + 0.8 * self.latency_ms)
+            self.sample_ms = (elapsed_ms if self.latency_ms is None
+                              else 0.2 * elapsed_ms + 0.8 * self.latency_ms)
+            self.sampled_at = monotonic()
             self.failures = 0
             self.reopen_at = 0
         elif success is False:

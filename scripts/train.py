@@ -283,6 +283,10 @@ def train(args) -> dict:
     if args.deadline_ms is not None and any(value is None for value in train_latency.values()):
         raise ValueError("--deadline-ms requires complete historical model latency in training data")
     reference = max(pool, key=lambda name: (_macro(validation, name), -train_cost[name], name))
+    if ((args.cost_cap_usd_micros is not None and train_cost[reference] > args.cost_cap_usd_micros)
+            or (args.deadline_ms is not None and train_latency[reference] > args.deadline_ms)):
+        # Replay compares against this model, so a baseline that could never run would inflate the gain.
+        raise ValueError("validation-selected fixed reference is ineligible for the supplied cost or deadline")
     quality_floor = args.quality_floor
     tuning = None
     if args.tune_floor:
