@@ -16,3 +16,7 @@ data/
 artifacts/
 *.pem
 *.key
+/config/
+
+frontend/node_modules/
+frontend/dist/

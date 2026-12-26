@@ -1,5 +1,0 @@
-[
-  {"request_id":"demo-1","status":"completed","elapsed_ms":100,"cost_usd_micros":0},
-  {"request_id":"demo-2","status":"refused","elapsed_ms":10,"cost_usd_micros":0},
-  {"request_id":"demo-3","status":"failed","elapsed_ms":250,"cost_usd_micros":null}
-]

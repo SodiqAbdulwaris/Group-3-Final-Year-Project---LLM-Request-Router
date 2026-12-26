@@ -1,0 +1,77 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: router
+      POSTGRES_USER: router_admin
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD to a random password}"
+      ROUTER_DATABASE_PASSWORD: "${ROUTER_DATABASE_PASSWORD:?set ROUTER_DATABASE_PASSWORD to a URL-safe random password}"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./deploy/init-postgres.sh:/docker-entrypoint-initdb.d/10-router-app.sh:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          PGPASSWORD="$$ROUTER_DATABASE_PASSWORD"
+          psql -h postgres -U router_app -d router -X -w -Atqc 'SELECT 1'
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+
+  router:
+    build: .
+    image: "${ROUTER_IMAGE:-group3-router:local}"
+    environment:
+      ROUTER_API_KEY: "${ROUTER_API_KEY:?set ROUTER_API_KEY}"
+      ROUTER_OPERATOR_KEY: "${ROUTER_OPERATOR_KEY:?set ROUTER_OPERATOR_KEY}"
+      ROUTER_CONFIG: /config/router.json
+      ROUTER_BENCHMARK_CATALOG: "${ROUTER_BENCHMARK_CATALOG:-}"
+      ROUTER_MODEL_ARTIFACT: "${ROUTER_MODEL_ARTIFACT:-}"
+      ROUTER_DATABASE_URL: "postgresql://router_app:${ROUTER_DATABASE_PASSWORD:?set ROUTER_DATABASE_PASSWORD}@postgres:5432/router"
+      ROUTER_CREDENTIAL_KEY: "${ROUTER_CREDENTIAL_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+    volumes:
+      - type: bind
+        source: ./config
+        target: /config
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - "127.0.0.1:${ROUTER_PORT:-8000}:8000"
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 140s
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    environment:
+      OLLAMA_NO_CLOUD: "1"
+    volumes:
+      - ollama-data:/root/.ollama
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  ollama-data:

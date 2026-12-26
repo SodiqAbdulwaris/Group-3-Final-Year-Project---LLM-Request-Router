@@ -1,0 +1,23 @@
+{
+  "catalog_sha256": "a3286cad5886103b80d4d8914a6185e80d05fbcbaec3c53d286e17fd2c718c4c",
+  "revision": "9c09a7cae43334062a82cb164f2ef255013dafa2",
+  "runtime_model_identities": {
+    "Qwen/Qwen2.5-1.5B-Instruct": {
+      "hugging_face_id": "Qwen/Qwen2.5-1.5B-Instruct",
+      "model_sha": "5fee7c4ed634dc66c6e318c8ac2897b8b9154536",
+      "precision": "bfloat16"
+    },
+    "Qwen/Qwen2.5-3B-Instruct": {
+      "hugging_face_id": "Qwen/Qwen2.5-3B-Instruct",
+      "model_sha": "82f42baa094a9600e39ccd80d34058aeeb3abbc1",
+      "precision": "bfloat16"
+    },
+    "Qwen/Qwen2.5-7B-Instruct": {
+      "hugging_face_id": "Qwen/Qwen2.5-7B-Instruct",
+      "model_sha": "52e20a6f5f475e5c8f6a8ebda4ae5fa6b1ea22ac",
+      "precision": "bfloat16"
+    }
+  },
+  "source": "https://huggingface.co/datasets/open-llm-leaderboard/contents/tree/9c09a7cae43334062a82cb164f2ef255013dafa2",
+  "source_sha256": "f13a7061e63133bc8745d89f8c7a56148584940ede22d3b27e21cad1e078dca5"
+}
