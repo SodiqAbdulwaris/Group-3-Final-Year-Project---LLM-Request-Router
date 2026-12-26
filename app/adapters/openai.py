@@ -98,7 +98,7 @@ async def complete(
             deployment=deployment.id, text=message["content"],
             finish_reason=choice["finish_reason"], usage=usage, upstream_request_id=upstream_request_id,
         )
-    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError) as exc:
         raise ProviderFailure("invalid_provider_response", retry=True, charged=True, health_failure=True,
                               upstream_request_id=upstream_request_id) from exc
 
@@ -120,7 +120,7 @@ def anthropic_body(request: ChatRequest, model: str) -> dict:
 
 def anthropic_result(result: dict) -> dict:
     reason = {"end_turn": "stop", "stop_sequence": "stop", "max_tokens": "length",
-              "refusal": "content_filter"}[result["stop_reason"]]
+              "refusal": "content_filter", "model_context_window_exceeded": "length"}[result["stop_reason"]]
     content = "\n".join(block["text"] for block in result["content"] if block["type"] == "text")
     if not content and reason != "content_filter":
         raise ValueError("missing provider content")

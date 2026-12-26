@@ -122,7 +122,8 @@ def rank(
             reason = "privacy"
         elif ((request.response_format and request.response_format.type == "json_object" and not d.json_mode)
               or (d.protocol == "anthropic" and request.temperature is not None
-                  and (request.top_p is not None or request.temperature > 1))):
+                  and (request.top_p is not None or request.temperature > 1))
+              or (d.protocol == "anthropic" and all(m.role == "system" for m in request.messages))):
             reason = "capability"
         elif input_tokens + output > d.context_tokens or output > d.max_output_tokens:
             reason = "context"
