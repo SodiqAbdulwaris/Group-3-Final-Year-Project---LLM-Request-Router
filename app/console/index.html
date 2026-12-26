@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Group 3 Router</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <strong>Group 3 Router</strong>
+    <nav aria-label="Console section">
+      <a href="#playground">Playground</a>
+      <a href="#connections">Connections</a>
+      <a href="#operator">Operator</a>
+    </nav>
+  </header>
+  <main>
+    <section id="playground" aria-labelledby="playground-title">
+      <h1 id="playground-title">Playground</h1>
+      <p class="lead">Test the gateway and review which deployments meet a request’s policy.</p>
+    </section>
+    <section id="connections" aria-labelledby="connections-title" hidden>
+      <h1 id="connections-title">Connections</h1>
+      <p class="lead">Register provider credentials and issue the keys your backend uses to call the router.</p>
+    </section>
+    <section id="operator" aria-labelledby="operator-title" hidden>
+      <h1 id="operator-title">Operator</h1>
+      <p class="lead">Review gateway activity, inspect recorded decisions, and provision workspaces.</p>
+    </section>
+    <noscript><p>This console needs JavaScript.</p></noscript>
+  </main>
+</body>
+</html>

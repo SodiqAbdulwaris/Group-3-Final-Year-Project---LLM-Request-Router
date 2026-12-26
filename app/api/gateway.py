@@ -5,6 +5,7 @@ import math
 import secrets
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from time import monotonic
 from uuid import UUID, uuid4
 
@@ -12,6 +13,7 @@ import asyncpg
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import Field, ValidationError
 from starlette.requests import ClientDisconnect
 
@@ -163,6 +165,10 @@ def create_app(lifespan) -> FastAPI:
         response.headers["X-Request-ID"] = request.state.id.hex
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Cache-Control"] = "no-store"
+        if request.url.path.startswith("/console"):
+            # Scripts, styles and requests stay same-origin, and no other page may frame the console.
+            response.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+            response.headers["Referrer-Policy"] = "no-referrer"
         return response
 
     @api.exception_handler(RouteError)
@@ -172,6 +178,8 @@ def create_app(lifespan) -> FastAPI:
     @api.exception_handler(RequestValidationError)
     async def invalid(request: Request, exc: RequestValidationError):
         return error(422, "invalid_request")
+
+    api.mount("/console", StaticFiles(directory=Path(__file__).resolve().parents[1] / "console", html=True))
 
     @api.get("/health")
     async def health():

@@ -5,13 +5,5 @@
 !routing_model.py
 !app/
 !app/**
-!frontend.py
-!frontend/
-!frontend/package.json
-!frontend/package-lock.json
-!frontend/src/
-!frontend/src/**
-!.streamlit/
-!.streamlit/config.toml
 **/__pycache__
 **/*.pyc

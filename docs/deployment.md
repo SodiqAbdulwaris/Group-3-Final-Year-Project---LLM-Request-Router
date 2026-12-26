@@ -1,6 +1,6 @@
 # Deploy and operate the router
 
-Use the Docker Compose deployment for a single host. It runs the FastAPI router and Streamlit console with PostgreSQL, keeps the database off published ports, and mounts the route registry read-only. The gateway binds to the host loopback interface so you can put a TLS reverse proxy in front of it. Ollama is an optional service.
+Use the Docker Compose deployment for a single host. It runs the FastAPI router, which also serves the web console, with PostgreSQL, keeps the database off published ports, and mounts the route registry read-only. The gateway binds to the host loopback interface so you can put a TLS reverse proxy in front of it. Ollama is an optional service.
 
 ## Prerequisites
 
@@ -42,7 +42,7 @@ The shell examples use Bash. On Windows use WSL, Git Bash, or copy the commands 
 
    ```sh
    docker compose config --quiet
-   docker compose up -d --build --wait postgres router ui
+   docker compose up -d --build --wait postgres router
    curl --fail --silent --show-error http://127.0.0.1:8000/health
    curl --fail --silent --show-error http://127.0.0.1:8000/ready
    ```
@@ -56,7 +56,7 @@ The shell examples use Bash. On Windows use WSL, Git Bash, or copy the commands 
      -d '{"model":"auto","messages":[{"role":"user","content":"Describe Abuja in one short sentence."}],"max_tokens":64}'
    ```
 
-   Open `http://127.0.0.1:8501` and enter the operator credential in the **Operator** section. An operator can inspect the request ID supplied in the response header using the redacted decision endpoint. Use `ROUTER_PORT` for the API and `ROUTER_UI_PORT` for the console.
+   Open `http://127.0.0.1:8000/console/` and enter the operator credential in the **Operator** section. An operator can inspect the request ID supplied in the response header using the redacted decision endpoint. Use `ROUTER_PORT` for the API, which also serves the console.
 
 ### Separate GPU service and local weights
 
@@ -90,7 +90,11 @@ uv run --locked python -c "from cryptography.fernet import Fernet; print(Fernet.
 
 Store the encryption key separately from the database backup. Existing provider credentials require the same key after restart or restore. Coordinate encryption-key rotation with a maintenance window and credential re-registration or a controlled re-encryption migration. Management and gateway keys use indexed digests of uniformly generated secrets and cannot be read back. The operator can rotate a lost management key through the API. The application encrypts provider keys before PostgreSQL stores them.
 
-Deploy the console at its own origin, such as `console.example.com`, behind TLS. Forward Streamlit WebSocket upgrades, retain origin and XSRF protections, and use sticky connections if you run multiple console instances. The console process connects to the fixed `ROUTER_UI_API_URL` server-side. Place the gateway and console link on a trusted network or use verified TLS. The console image receives no bootstrap or provider credentials from Compose. Restrict access to operator endpoints at ingress as appropriate. Follow the [console guide](ui.md) to provision workspaces and issue keys.
+The console is served by the gateway at `/console/`, so it needs no separate service or hostname. Terminate TLS in front of the gateway. Block `/console` at ingress if it should not be public, and restrict operator endpoints as appropriate. Follow the [console guide](ui.md) to provision workspaces and issue keys.
+
+When upgrading from a release that ran the separate `ui` service, add `--remove-orphans` to `docker compose up` so the old console container stops.
+
+When upgrading to a version with calibration, replace all API workers together. An older worker that updates a provider does not clear that connection's stored score.
 
 ## Production network and capacity
 
@@ -103,7 +107,7 @@ Deploy the console at its own origin, such as `console.example.com`, behind TLS.
 | Secrets | Use your platform's secret manager when possible. Rotate the client, operator and provider keys independently by updating the environment and recreating the router. Avoid dumping the effective Compose environment. |
 | Scale | Start with one API process. Set `max_inflight` and deployment `concurrency` for your model capacities. The spend ledger is shared across replicas, while concurrency and circuit-breaker state are worker-local. When scaling, size the backend capacities against the sum of per-replica limits and allow up to ten PostgreSQL connections per process. |
 | Shutdown | Drain traffic before a replacement. The container allows in-flight requests to finish within the configured deadline up to the shutdown grace period. A killed process may leave an unresolved reservation, which remains protected by the ledger. |
-| Releases | Use a versioned commit and image digest. Rebuild regularly against supported base-image updates. A clean build installs the locked Python runtime dependencies, and separate non-root images contain the API and Streamlit console. |
+| Releases | Use a versioned commit and image digest. Rebuild regularly against supported base-image updates. A clean build installs the locked Python runtime dependencies, and the non-root API image also carries the console's static files. |
 
 If builds run behind an organization-supplied TLS inspection proxy, provide its trusted CA bundle to the dependency installation through a BuildKit secret. The CA file is mounted for that build step.
 
