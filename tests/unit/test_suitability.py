@@ -63,3 +63,15 @@ def test_dataset_rejects_unaligned_outcomes(tmp_path):
     path.write_text("\n".join(lines))
     with pytest.raises(ValueError, match="aligned model pool"):
         load_examples(path)
+
+
+def test_training_refuses_a_fixed_reference_that_the_caps_exclude(tmp_path):
+    inputs = tmp_path / "fixture.jsonl"
+    fixture(inputs, 120)
+    options = Namespace(
+        dataset=inputs, output_dir=tmp_path / "evidence", seed=42, epochs=2, pass_score=0.5,
+        index_size=24, quality_floor=0.6, cost_cap_usd_micros=60, deadline_ms=None,
+        tune_floor=False, max_validation_quality_drop=0.02,
+    )
+    with pytest.raises(ValueError, match="reference is ineligible"):
+        train(options)
